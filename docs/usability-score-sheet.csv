@@ -1,0 +1,9 @@
+nurse,task,expected_next_step,app_next_step,correct,seconds_to_next_step,errors,help_needed,notes
+N1,1,TREAT_PER_PROTOCOL,,,,,,
+N1,2,DO_RDT,,,,,,
+N1,3,OTHER_CAUSE,,,,,,
+N1,4,REFER_URGENT,,,,,,
+N1,5,CONTINUE_TREATMENT,,,,,,
+N1,6,district summary exported,,,,,,
+N1,7,locked and unlocked,,,,,,
+N1,SUS,score 0-100,,,,,,

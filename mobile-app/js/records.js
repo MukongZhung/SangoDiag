@@ -243,19 +243,23 @@ const csvCell = (v) => {
   return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-/** One row per visit, for the monthly report. Names and phone numbers are left out. */
+/**
+ * One row per visit. Names and phone numbers are left out, but the file is
+ * pseudonymized, not anonymous: patient ID, age, sex, village and date together can
+ * point to one person in a small village. Share the district summary instead.
+ */
 export function visitsCsv(fromMs = 0) {
   const post = getPost() || {};
   const head = ["date", "time", "health_post", "district", "patient_id", "sex", "age_years", "village", "endemic_zone",
     "temperature_c", "fever_days", "pregnant", "symptoms", "danger_signs", "test_result", "next_step", "malaria_score",
-    "confidence", "weak_suggestion", "nurse_feedback", "demo"];
+    "confidence", "weak_suggestion", "nurse_feedback", "severity", "seconds_to_decision", "demo"];
   const rows = allVisits().filter((v) => v.at >= fromMs).reverse().map((v) => {
     const p = patient(v.patientId) || {};
     const d = new Date(v.at);
     return [localDate(v.at), d.toTimeString().slice(0, 5), post.name, post.district, v.patientId, p.sex,
       v.intake.age_years, v.village, v.zone, v.intake.temperature_c, v.intake.fever_days, v.intake.pregnant ? "yes" : "no",
       v.intake.symptoms.join(" "), v.intake.danger_signs.join(" "), v.intake.test_result, v.action, v.score, v.confidence,
-      v.abstain ? "yes" : "no", v.feedback || "", p.demo ? "yes" : "no"];
+      v.abstain ? "yes" : "no", v.feedback || "", v.severity || "", v.durationMs ? Math.round(v.durationMs / 1000) : "", p.demo ? "yes" : "no"];
   });
   return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
 }

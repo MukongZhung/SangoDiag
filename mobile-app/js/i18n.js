@@ -338,7 +338,7 @@ const MORE = {
     export_h: "Reports and backup",
     export_month: "Export this month's visits (CSV)",
     export_all: "Export all visits (CSV)",
-    export_hint: "The CSV has patient IDs but no names or phone numbers. Open it in Excel or Google Sheets for your monthly report.",
+    export_hint: "The visit CSV has patient IDs but no names or phone numbers. It is pseudonymized, not anonymous: keep it inside the health post. For the district, use the summary below.",
     backup: "Save a backup file",
     backup_hint: "The backup is locked with a passphrase, not with your PIN. Keep the file on a computer or a USB key, and write the passphrase on paper kept somewhere else. Without the passphrase nobody can open it.",
     backup_pass: "Backup passphrase (10 characters or more)",
@@ -438,7 +438,7 @@ const MORE = {
     export_h: "Rapports et sauvegarde",
     export_month: "Exporter les visites du mois (CSV)",
     export_all: "Exporter toutes les visites (CSV)",
-    export_hint: "Le CSV contient les identifiants des patients, sans noms ni téléphones. Ouvrez-le dans Excel ou Google Sheets pour le rapport mensuel.",
+    export_hint: "Le CSV des visites contient les identifiants des patients, sans noms ni téléphones. Il est pseudonymisé, pas anonyme : gardez-le au centre de santé. Pour le district, utilisez la synthèse ci-dessous.",
     backup: "Enregistrer une sauvegarde",
     backup_hint: "La sauvegarde est verrouillée par une phrase secrète, pas par votre code PIN. Gardez le fichier sur un ordinateur ou une clé USB, et notez la phrase sur papier, rangé ailleurs. Sans la phrase, personne ne peut l'ouvrir.",
     backup_pass: "Phrase secrète de la sauvegarde (10 caractères ou plus)",
@@ -577,6 +577,7 @@ const REPORT = {
       district_month: "Month",
       month_this: "This month", month_last: "Last month",
       district_export: "Export the district summary (CSV)",
+      usability_line: (sec, n) => `Median time from opening a visit to its next step this month: ${sec} s (${n} visit(s)).`,
     },
   },
   fr: {
@@ -602,6 +603,7 @@ const REPORT = {
       district_month: "Mois",
       month_this: "Ce mois-ci", month_last: "Le mois dernier",
       district_export: "Exporter la synthèse du district (CSV)",
+      usability_line: (sec, n) => `Temps médian entre l'ouverture d'une visite et sa prochaine étape ce mois-ci : ${sec} s (${n} visite(s)).`,
     },
   },
 };

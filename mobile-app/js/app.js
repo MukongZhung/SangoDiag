@@ -13,7 +13,7 @@ const flat = (a) => a.reduce((out, k) => out.concat(Array.isArray(k) ? flat(k) :
 function fill(el, ...kids) { while (el.firstChild) el.removeChild(el.firstChild); for (const k of flat(kids)) el.append(k); }
 const readText = (file) => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(r.error); r.readAsText(file); });
 
-export const VERSION = "0.2.3";
+export const VERSION = "0.3.0";
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PIN_RE = new RegExp("^\\d{" + store.MIN_PIN + ",8}$");
 const DAY = 24 * 3600 * 1000;
@@ -401,6 +401,7 @@ SCREENS.visit = ({ patientId, preset }) => {
   const tests = h("div", { class: "tests", role: "radiogroup" }, ...TEST_RESULTS.map((r) => h("button", { type: "button", role: "radio", "aria-checked": String(test === r), "data-key": r,
     onclick: () => { test = r; tests.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.key === r))); } }, x().tests[r])));
 
+  const openedAt = Date.now();   // for the usability test: time from opening the form to the next step
   const prioSlot = h("div", {});
   const redraw = () => {
     const tv = num(temp.value);
@@ -425,7 +426,7 @@ SCREENS.visit = ({ patientId, preset }) => {
       symptoms: SYMPTOMS.filter((s) => sym.has(s)), danger_signs: DANGER_SIGNS.filter((d) => dan.has(d)),
       recent_travel: flags.has("travel"), household_cases: flags.has("household"), test_result: test, notes: notes.value.trim(),
     };
-    await decide(p, intake);
+    await decide(p, intake, openedAt);
   } },
   backBtn(p.name),
   h("div", { class: "who-line" }, h("strong", {}, p.name), h("span", {}, patientSub(p))),
@@ -442,7 +443,7 @@ SCREENS.visit = ({ patientId, preset }) => {
   h("div", { class: "dock" }, h("button", { class: "primary", type: "submit" }, t("check"))));
 };
 
-async function decide(p, intake) {
+async function decide(p, intake, openedAt) {
   const now = Date.now();
   const memories = rec.recall(p.id);
   const ev = extractEvidence(rec.evidenceRows(p), memories, null, p.id, now);
@@ -450,6 +451,7 @@ async function decide(p, intake) {
   const door = doorPriority(intake.age_years, intake.temperature_c, intake.danger_signs, intake.pregnant);
   result.severity = classify(intake, result);
   result.priority = finalPriority(door, result.severity);
+  result.durationMs = openedAt ? now - openedAt : null;
   const today = rec.localDate(now);
   const zone = ev.endemic_zone ? `${ev.village} ${ev.endemic_zone} zone` : "zone unknown";
   const visit = await rec.saveVisit({ patientId: p.id, intake, result, evidence: ev,
@@ -600,6 +602,16 @@ function restoreControl(onDone) {
     } }, t("restore")), msg);
 }
 
+/** Median time from opening a visit to its next step, this month (for the usability test). */
+function usabilityLine() {
+  const from = monthRange(0)[0];
+  const secs = rec.allVisits().filter((v) => v.at >= from && v.durationMs).map((v) => v.durationMs / 1000).sort((a, b) => a - b);
+  if (!secs.length) return null;
+  const mid = Math.floor(secs.length / 2);
+  const median = secs.length % 2 ? secs[mid] : (secs[mid - 1] + secs[mid]) / 2;
+  return h("p", { class: "hint" }, t("usability_line", Math.round(median), secs.length));
+}
+
 function monthRange(back) {
   const from = new Date(); from.setDate(1); from.setHours(0, 0, 0, 0); from.setMonth(from.getMonth() - back);
   const to = new Date(from.getTime()); to.setMonth(to.getMonth() + 1);
@@ -678,6 +690,7 @@ SCREENS.settings = () => {
     h("h2", { class: "spaced" }, t("export_h")),
     h("p", { class: "hint" }, t("export_hint")),
     districtExport(slug),
+    usabilityLine(),
     h("div", { class: "stack" },
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-${stamp.slice(0, 7)}.csv`, "﻿" + rec.visitsCsv(month.getTime()), "text/csv") }, t("export_month")),
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-all-${stamp}.csv`, "﻿" + rec.visitsCsv(0), "text/csv") }, t("export_all")),

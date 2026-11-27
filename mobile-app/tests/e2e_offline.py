@@ -103,6 +103,8 @@ with sync_playwright() as p:
     pg.click("#open-settings"); pg.wait_for_selector(".settings")
     with pg.expect_download() as d: pg.click("text=Exporter les visites du mois (CSV)")
     csv = open(d.value.path(), encoding="utf-8-sig").read(); print("10 CSV:", csv.splitlines()[0][:80], "| rows:", len(csv.splitlines()) - 1, "| name in CSV?", "Ngono" in csv)
+    assert "seconds_to_decision" in csv.splitlines()[0] and "severe_suspected" in csv
+    print("10a usability line:", pg.inner_text("text=Temps médian"))
     with pg.expect_download() as d: pg.click("text=Exporter la synthèse du district (CSV)")
     summ = open(d.value.path(), encoding="utf-8-sig").read()
     import csv as _csv, io as _io
