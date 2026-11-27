@@ -478,6 +478,7 @@ SCREENS.result = ({ patientId, result, memories }) => {
       ...memories.map((m) => h("div", { class: "rec" }, m.content, h("small", {}, `${fmtDateTime(m.timestamp)}, ${state.lang === "fr" ? "confiance" : "trust"} ${m.confidence.toFixed(2)}`)))));
   }
   const current = lastRec ? rec.recall(patientId, 1000).find((m) => m.id === lastRec.id) : null;
+  let feedbackBlock = null;   // shown after "What to do now": the next step comes first
   if (current && !current.feedback) {
     const done = h("p", { class: "feedback-done", hidden: true });
     const box = h("div", { class: "feedback" },
@@ -487,7 +488,7 @@ SCREENS.result = ({ patientId, result, memories }) => {
       const m = await rec.feedback(current.id, kind);
       box.hidden = true; done.textContent = t("feedback_done", m.confidence.toFixed(2)); done.hidden = false;
     }
-    memBlock.append(h("p", { class: "hint", style: "margin:10px 0 0" }, t("feedback_q")), box, done);
+    feedbackBlock = h("div", { class: "section feedback-section" }, h("h2", {}, t("feedback_q")), h("p", { class: "hint" }, t("feedback_hint")), box, done);
   }
   const reasons = result.reasons.map((r) => h("li", {},
     h("span", { class: r.isKey ? "key" : "" }, renderReason(state.lang, r)),
@@ -507,13 +508,15 @@ SCREENS.result = ({ patientId, result, memories }) => {
       h("div", { class: "score-head" },
         h("span", { class: "score-num" }, String(result.score)),
         h("span", { class: "score-of" }, `${t("out_of")}, ${X.level[result.level]}`),
-        h("span", { class: "score-conf" }, `${t("confidence")}: ${X.conf[result.confidence]}`)),
+        h("span", { class: "score-conf" }, `${t("confidence")}${state.lang === "fr" ? " :" : ":"} ${X.conf[result.confidence]}`)),
       h("div", { class: "meter", role: "img", "aria-label": `${t("score")} ${result.score}/100` }, h("i", { style: `width:${result.score}%` })),
+      h("p", { class: "hint score-note" }, t("score_note")),
       result.abstain ? h("p", { class: "weak" }, t("weak")) : null),
     memBlock,
     h("div", { class: "section" }, h("h2", {}, t("todo")), h("ol", { class: "todo" }, ...result.next_steps.map((s) => h("li", {}, renderStep(state.lang, s))))),
+    feedbackBlock,
     h("div", { class: "section" }, h("h2", {}, t("why")), h("ul", { class: "why" }, ...reasons)),
-    h("div", { class: "section" }, h("h2", {}, t("differential")), h("ul", { class: "diff" }, ...diff)),
+    h("div", { class: "section" }, h("h2", {}, t("differential")), h("p", { class: "hint" }, t("differential_note")), h("ul", { class: "diff" }, ...diff)),
     h("div", { class: "section", id: "server-result", hidden: true }),
     h("p", { class: "disclaimer" }, t("disclaimer")),
     h("div", { class: "dock" }, h("button", { type: "button", class: "primary", onclick: () => history.back() }, t("done"))));
