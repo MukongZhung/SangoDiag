@@ -114,7 +114,8 @@ export async function saveVisit({ patientId, intake, result, evidence, observati
   const at = Date.now();
   const visit = { id: store.newId("visit-"), patientId, at, intake, action: result.action, score: result.score,
     level: result.level, confidence: result.confidence, abstain: result.abstain,
-    village: evidence.village, zone: evidence.endemic_zone, feedback: null };
+    village: evidence.village, zone: evidence.endemic_zone, feedback: null,
+    severity: result.severity || null, priority: result.priority || null, durationMs: result.durationMs || null };
   await store.put("visit", visit);
   const obs = { id: store.newId("m-"), patientId, content: observation, source: "nurse_intake", confidence: 0.9,
     tags: ["clinical", "event:chat_message", `run:${visit.id}`], timestamp: at, kind: "observation", visitId: visit.id };
@@ -267,4 +268,78 @@ export function summary(fromMs) {
   const tested = vs.filter((v) => v.intake.test_result !== "not_done");
   const positive = tested.filter((v) => ["rdt_positive", "smear_positive"].includes(v.intake.test_result));
   return { visits: vs.length, byAction: by, tested: tested.length, positive: positive.length };
+}
+
+/* ---------- district summary: counts only ---------- */
+
+export const SUMMARY_ROWS = [
+  "consultations", "patients", "febrile", "tested", "rdt_done", "rdt_positive", "smear_done", "smear_positive",
+  "confirmed", "positivity_pct", "adv_treat", "adv_continue", "adv_refer", "severe_suspected", "adv_lab",
+  "treatment_failure", "adv_other", "adv_rdt",
+];
+
+/**
+ * Monthly counts for the district report, by age group. No patient IDs, names, villages
+ * or dates: only numbers, so the file can be shared as it is. Demo patients are left out.
+ * Counts are visits (consultations), except "patients" (different patients seen).
+ * "adv_*" rows count SangoDiag's advice; the nurse's decision may differ.
+ */
+export function districtSummary(fromMs, toMs) {
+  const groups = ["under5", "over5", "pregnant", "total"];
+  const out = {};
+  for (const k of SUMMARY_ROWS) { out[k] = {}; for (const g of groups) out[k][g] = 0; }
+  const seen = {}; for (const g of groups) seen[g] = new Set();
+  const vs = allVisits().filter((v) => v.at >= fromMs && v.at < toMs && !(patient(v.patientId) || {}).demo);
+  for (const v of vs) {
+    const i = v.intake || {};
+    const age = i.age_years;
+    const gs = ["total", age !== null && age !== undefined && age < 5 ? "under5" : "over5"];
+    if (i.pregnant) gs.push("pregnant");
+    const test = i.test_result || "not_done";
+    const fever = (i.symptoms || []).indexOf("fever") >= 0 || (i.temperature_c !== null && i.temperature_c !== undefined && i.temperature_c >= 37.5);
+    const positive = test === "rdt_positive" || test === "smear_positive";
+    const flags = {
+      consultations: true, febrile: fever, tested: test !== "not_done",
+      rdt_done: test.indexOf("rdt_") === 0, rdt_positive: test === "rdt_positive",
+      smear_done: test.indexOf("smear_") === 0, smear_positive: test === "smear_positive",
+      confirmed: positive,
+      adv_treat: v.action === "TREAT_PER_PROTOCOL", adv_continue: v.action === "CONTINUE_TREATMENT",
+      adv_refer: v.action === "REFER_URGENT", severe_suspected: (i.danger_signs || []).length > 0 && (fever || positive),
+      adv_lab: v.action === "SEND_LAB", treatment_failure: v.severity === "treatment_failure",
+      adv_other: v.action === "OTHER_CAUSE", adv_rdt: v.action === "DO_RDT",
+    };
+    for (const g of gs) {
+      for (const k of Object.keys(flags)) if (flags[k]) out[k][g] += 1;
+      seen[g].add(v.patientId);
+    }
+  }
+  for (const g of groups) {
+    out.patients[g] = seen[g].size;
+    const tested = out.rdt_done[g] + out.smear_done[g];
+    out.positivity_pct[g] = tested ? Math.round((100 * (out.rdt_positive[g] + out.smear_positive[g])) / tested) : 0;
+  }
+  return { counts: out, visits: vs.length };
+}
+
+/** "2026-11" in the phone's own time zone (toISOString would use UTC and can give the previous month). */
+export function monthLabel(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** The summary as a CSV, with row and column names in the nurse's language. */
+export function districtSummaryCsv(fromMs, toMs, words) {
+  const post = getPost() || {};
+  const s = districtSummary(fromMs, toMs);
+  const month = monthLabel(fromMs);
+  const lines = [
+    [words.title], [words.post, post.name || ""], [words.district, post.district || ""], [words.month, month],
+    [words.note], [],
+    [words.indicator, words.under5, words.over5, words.pregnant, words.total],
+  ];
+  for (const k of SUMMARY_ROWS) {
+    const c = s.counts[k];
+    lines.push([words.rows[k] || k, c.under5, c.over5, c.pregnant, c.total]);
+  }
+  return lines.map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
 }

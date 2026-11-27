@@ -600,6 +600,25 @@ function restoreControl(onDone) {
     } }, t("restore")), msg);
 }
 
+function monthRange(back) {
+  const from = new Date(); from.setDate(1); from.setHours(0, 0, 0, 0); from.setMonth(from.getMonth() - back);
+  const to = new Date(from.getTime()); to.setMonth(to.getMonth() + 1);
+  return [from.getTime(), to.getTime()];
+}
+
+function districtExport(slug) {
+  const sel = h("select", { "aria-label": t("district_month") },
+    h("option", { value: "0" }, t("month_this")), h("option", { value: "1" }, t("month_last")));
+  return h("div", { class: "district-box" },
+    h("h3", {}, t("district_h")), h("p", { class: "hint" }, t("district_hint")),
+    field(t("district_month"), sel),
+    h("button", { type: "button", class: "secondary", onclick: () => {
+      const r = monthRange(Number(sel.value));
+      const month = rec.monthLabel(r[0]);
+      download(`sangodiag-${slug}-district-${month}.csv`, "\uFEFF" + rec.districtSummaryCsv(r[0], r[1], x().summary), "text/csv");
+    } }, t("district_export")));
+}
+
 function backupControl(post) {
   const msg = h("p", { class: "hint", role: "status" });
   const p1 = h("input", { type: "password", autocomplete: "new-password", class: "secret" });
@@ -658,6 +677,7 @@ SCREENS.settings = () => {
 
     h("h2", { class: "spaced" }, t("export_h")),
     h("p", { class: "hint" }, t("export_hint")),
+    districtExport(slug),
     h("div", { class: "stack" },
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-${stamp.slice(0, 7)}.csv`, "﻿" + rec.visitsCsv(month.getTime()), "text/csv") }, t("export_month")),
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-all-${stamp}.csv`, "﻿" + rec.visitsCsv(0), "text/csv") }, t("export_all")),

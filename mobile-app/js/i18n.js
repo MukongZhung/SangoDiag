@@ -552,6 +552,61 @@ for (const lang of Object.keys(TRIAGE)) {
   Object.assign(L[lang].ui, T.ui);
 }
 
+// Monthly district summary (counts only) and the usability timer.
+const REPORT = {
+  en: {
+    summary: {
+      title: "SangoDiag monthly summary (counts only, no patient data)",
+      post: "Health post", district: "Health district", month: "Month",
+      note: "Consultations recorded in SangoDiag; demo patients excluded. 'Advice' rows count SangoDiag's advice, the nurse's decision may differ. Pregnant women are also counted in '5 years and over'.",
+      indicator: "Indicator", under5: "Under 5 years", over5: "5 years and over", pregnant: "Pregnant women", total: "Total",
+      rows: {
+        consultations: "Consultations", patients: "Different patients seen", febrile: "Consultations with fever",
+        tested: "Malaria tests done (RDT or microscopy)", rdt_done: "RDT done", rdt_positive: "RDT positive",
+        smear_done: "Microscopy done", smear_positive: "Microscopy positive", confirmed: "Confirmed malaria (positive test)",
+        positivity_pct: "Test positivity (%)", adv_treat: "Advice: treat per national protocol",
+        adv_continue: "Advice: continue treatment, review on day 3", adv_refer: "Advice: refer urgently",
+        severe_suspected: "Suspected severe malaria (danger sign with fever or positive test)",
+        adv_lab: "Advice: microscopy / clinician review", treatment_failure: "Possible treatment failure",
+        adv_other: "Advice: malaria unlikely, other cause", adv_rdt: "Advice: do an RDT (not yet tested)",
+      },
+    },
+    ui: {
+      district_h: "District summary",
+      district_hint: "Numbers only: no names, IDs, villages or dates. Ready to copy into the district's monthly malaria report.",
+      district_month: "Month",
+      month_this: "This month", month_last: "Last month",
+      district_export: "Export the district summary (CSV)",
+    },
+  },
+  fr: {
+    summary: {
+      title: "Synthèse mensuelle SangoDiag (chiffres seulement, aucune donnée de patient)",
+      post: "Centre de santé", district: "District de santé", month: "Mois",
+      note: "Consultations enregistrées dans SangoDiag ; patients de démonstration exclus. Les lignes « Conseil » comptent le conseil de SangoDiag, la décision de l'infirmier peut différer. Les femmes enceintes sont aussi comptées dans « 5 ans et plus ».",
+      indicator: "Indicateur", under5: "Moins de 5 ans", over5: "5 ans et plus", pregnant: "Femmes enceintes", total: "Total",
+      rows: {
+        consultations: "Consultations", patients: "Patients différents vus", febrile: "Consultations avec fièvre",
+        tested: "Tests du paludisme faits (TDR ou microscopie)", rdt_done: "TDR faits", rdt_positive: "TDR positifs",
+        smear_done: "Microscopies faites", smear_positive: "Microscopies positives", confirmed: "Paludisme confirmé (test positif)",
+        positivity_pct: "Taux de positivité (%)", adv_treat: "Conseil : traiter selon le protocole national",
+        adv_continue: "Conseil : poursuivre le traitement, revoir au jour 3", adv_refer: "Conseil : référer en urgence",
+        severe_suspected: "Paludisme grave suspecté (signe de danger avec fièvre ou test positif)",
+        adv_lab: "Conseil : microscopie / avis du clinicien", treatment_failure: "Échec thérapeutique possible",
+        adv_other: "Conseil : paludisme peu probable, autre cause", adv_rdt: "Conseil : faire un TDR (pas encore testé)",
+      },
+    },
+    ui: {
+      district_h: "Synthèse pour le district",
+      district_hint: "Des chiffres seulement : ni noms, ni identifiants, ni villages, ni dates. Prêts à recopier dans le rapport mensuel paludisme du district.",
+      district_month: "Mois",
+      month_this: "Ce mois-ci", month_last: "Le mois dernier",
+      district_export: "Exporter la synthèse du district (CSV)",
+    },
+  },
+};
+for (const lang of Object.keys(REPORT)) { L[lang].summary = REPORT[lang].summary; Object.assign(L[lang].ui, REPORT[lang].ui); }
+
 /** One waiting-room reason code ("sign:convulsions", "tiny_baby") in words. */
 export function renderPrioReason(lang, code) {
   const x = pack(lang);

@@ -103,6 +103,14 @@ with sync_playwright() as p:
     pg.click("#open-settings"); pg.wait_for_selector(".settings")
     with pg.expect_download() as d: pg.click("text=Exporter les visites du mois (CSV)")
     csv = open(d.value.path(), encoding="utf-8-sig").read(); print("10 CSV:", csv.splitlines()[0][:80], "| rows:", len(csv.splitlines()) - 1, "| name in CSV?", "Ngono" in csv)
+    with pg.expect_download() as d: pg.click("text=Exporter la synthèse du district (CSV)")
+    summ = open(d.value.path(), encoding="utf-8-sig").read()
+    import csv as _csv, io as _io
+    rows = {r[0]: r[1:] for r in _csv.reader(_io.StringIO(summ)) if len(r) == 5}
+    print("10b district summary:", "consultations", rows["Consultations"], "| confirmed", rows["Paludisme confirmé (test positif)"],
+          "| refer", rows["Conseil : référer en urgence"], "| ID or name in file?", pid in summ or "Ngono" in summ)
+    assert rows["Consultations"][-1] == "3" and rows["Patients différents vus"][-1] == "1" and rows["Conseil : poursuivre le traitement, revoir au jour 3"][-1] == "1"
+    assert pid not in summ and "Ngono" not in summ and "Nkolbisson" not in summ.split("Indicateur")[1]
     pg.click("#backup-box summary")
     secrets = pg.locator("#backup-box input.secret")
     secrets.nth(0).fill("court"); secrets.nth(1).fill("court"); pg.click("text=Enregistrer le fichier de sauvegarde")
