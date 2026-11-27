@@ -14,6 +14,7 @@ const readText = (file) => new Promise((resolve, reject) => { const r = new File
 
 export const VERSION = "0.2.3";
 const AUTO_LOCK_MS = 5 * 60 * 1000;
+const PIN_RE = new RegExp("^\\d{" + store.MIN_PIN + ",8}$");
 const DAY = 24 * 3600 * 1000;
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -75,11 +76,27 @@ const backBtn = (label = t("back")) => h("button", { type: "button", class: "bac
 SCREENS.lock = () => {
   const err = h("p", { class: "form-error", role: "alert" });
   const pin = h("input", { type: "password", inputmode: "numeric", autocomplete: "current-password", maxlength: "8", pattern: "[0-9]*", "aria-label": t("unlock_title"), class: "pin" });
+  let timer = null;
+  async function showWait() {
+    const ms = await store.waitMs();
+    clearInterval(timer);
+    if (ms <= 0) { pin.disabled = false; return false; }
+    pin.disabled = true;
+    const tick = async () => {
+      const left = await store.waitMs();
+      if (left <= 0 || state.screen !== "lock") { clearInterval(timer); pin.disabled = false; err.textContent = ""; pin.focus(); return; }
+      const sec = Math.ceil(left / 1000);
+      err.textContent = t("pin_wait", `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`);
+    };
+    tick(); timer = setInterval(tick, 1000);
+    return true;
+  }
   const form = h("form", { class: "lock", onsubmit: async (e) => {
     e.preventDefault();
     err.textContent = "";
-    if (await store.unlock(pin.value)) { pin.value = ""; afterUnlock(); }
-    else { err.textContent = t("wrong_pin"); pin.value = ""; pin.focus(); }
+    if (await showWait()) return;
+    if (await store.unlock(pin.value)) { pin.value = ""; clearInterval(timer); afterUnlock(); }
+    else { pin.value = ""; if (!(await showWait())) { err.textContent = t("wrong_pin"); pin.focus(); } }
   } },
   h("h1", {}, t("unlock_title")), pin, err,
   h("button", { class: "primary", type: "submit" }, t("unlock")),
@@ -87,6 +104,7 @@ SCREENS.lock = () => {
     if (confirm(t("forgot_confirm"))) { await store.eraseAll(); go("setup", null, { push: false }); }
   } }, t("forgot_pin")));
   setTimeout(() => pin.focus(), 50);
+  showWait();
   return form;
 };
 
@@ -129,7 +147,7 @@ SCREENS.setup = () => {
 
   async function create(demo) {
     err.textContent = "";
-    if (!/^\d{4,8}$/.test(pin1.value)) { err.textContent = t("pin_short"); pin1.focus(); return; }
+    if (!PIN_RE.test(pin1.value)) { err.textContent = t("pin_short"); pin1.focus(); return; }
     if (pin1.value !== pin2.value) { err.textContent = t("pin_mismatch"); pin2.focus(); return; }
     if (!demo && !post.value.trim()) { err.textContent = t("post_name"); post.focus(); return; }
     await store.createVault(pin1.value);
@@ -204,6 +222,7 @@ SCREENS.home = () => {
   const s = rec.summary(month.getTime());
   return h("div", {},
     rec.hasDemo() ? h("p", { class: "banner" }, t("demo_banner")) : null,
+    store.pinIsShort() ? h("p", { class: "banner warn" }, t("pin_short_banner")) : null,
     h("div", { class: "post" }, h("strong", {}, post.name || ""), post.district ? h("span", {}, post.district) : null),
     h("div", { class: "stats" },
       h("span", {}, h("b", {}, t("this_month")), " ", t("visits_n", s.visits)),
@@ -458,19 +477,55 @@ function download(name, text, type) {
 function restoreControl(onDone) {
   const msg = h("p", { class: "hint", role: "status" });
   const fileI = h("input", { type: "file", accept: ".json,application/json" });
-  const pinI = h("input", { type: "password", inputmode: "numeric", maxlength: "8", class: "pin" });
-  return h("div", { class: "restore" }, fileI, field(t("restore_pin"), pinI),
+  const secretI = h("input", { type: "password", autocomplete: "off", class: "secret" });
+  const newPinI = h("input", { type: "password", inputmode: "numeric", maxlength: "8", autocomplete: "new-password", class: "pin" });
+  const secretF = field(t("restore_secret"), secretI, t("restore_secret_hint"));
+  // Only a version 2 backup restored before any PIN exists (setup screen) needs a new PIN for this phone.
+  const newPinF = field(t("restore_new_pin"), newPinI);
+  newPinF.hidden = true;
+  let data = null;
+  fileI.addEventListener("change", async () => {
+    msg.textContent = ""; data = null; newPinF.hidden = true;
+    const f = fileI.files && fileI.files[0];
+    if (!f) return;
+    try { data = JSON.parse(await readText(f)); } catch (e) { data = null; }
+    const needs = store.backupNeeds(data);
+    if (!needs) { msg.textContent = t("not_backup"); data = null; return; }
+    secretI.setAttribute("inputmode", needs === "pin" ? "numeric" : "text");
+    newPinF.hidden = !(needs === "passphrase" && !store.isUnlocked());
+    msg.textContent = needs === "pin" ? t("restore_old_format") : t("restore_new_format", data.count || 0);
+  });
+  return h("div", { class: "restore" }, fileI, secretF, newPinF,
     h("button", { type: "button", class: "secondary", onclick: async () => {
-      const f = fileI.files && fileI.files[0];
-      if (!f) return;
-      let data;
-      try { data = JSON.parse(await readText(f)); } catch (e) { msg.textContent = t("not_backup"); return; }
-      if (!data || data.format !== "sangodiag-backup") { msg.textContent = t("not_backup"); return; }
+      if (!data) { msg.textContent = t("not_backup"); return; }
+      if (!newPinF.hidden && !PIN_RE.test(newPinI.value)) { msg.textContent = t("pin_short"); newPinI.focus(); return; }
       if (!confirm(t("restore_confirm"))) return;
-      const ok = await store.restore(data, pinI.value);
-      pinI.value = "";
+      msg.textContent = t("working");
+      let ok = false;
+      try { ok = await store.restore(data, secretI.value, newPinI.value); } catch (e) { ok = false; }
+      secretI.value = ""; newPinI.value = "";
       if (ok) { msg.textContent = t("restored"); onDone(); } else msg.textContent = t("restore_failed");
     } }, t("restore")), msg);
+}
+
+function backupControl(post) {
+  const msg = h("p", { class: "hint", role: "status" });
+  const p1 = h("input", { type: "password", autocomplete: "new-password", class: "secret" });
+  const p2 = h("input", { type: "password", autocomplete: "new-password", class: "secret" });
+  const stamp = new Date().toISOString().slice(0, 10);
+  const slug = (post.name || "sangodiag").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return h("details", { class: "restore-box", id: "backup-box" }, h("summary", {}, t("backup")),
+    h("p", { class: "hint" }, t("backup_hint")),
+    field(t("backup_pass"), p1, t("backup_pass_hint")), field(t("backup_pass_again"), p2),
+    h("button", { type: "button", class: "secondary", onclick: async () => {
+      if (p1.value.length < store.MIN_PASSPHRASE) { msg.textContent = t("backup_pass_short"); p1.focus(); return; }
+      if (p1.value !== p2.value) { msg.textContent = t("backup_pass_mismatch"); p2.focus(); return; }
+      msg.textContent = t("working");
+      const file = await store.backup({ post: post.name, app: VERSION }, p1.value);
+      p1.value = p2.value = "";
+      download(`sangodiag-backup-${slug}-${stamp}.json`, JSON.stringify(file), "application/json");
+      msg.textContent = t("backup_done");
+    } }, t("backup_save")), msg);
 }
 
 SCREENS.settings = () => {
@@ -514,8 +569,8 @@ SCREENS.settings = () => {
     h("div", { class: "stack" },
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-${stamp.slice(0, 7)}.csv`, "﻿" + rec.visitsCsv(month.getTime()), "text/csv") }, t("export_month")),
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-all-${stamp}.csv`, "﻿" + rec.visitsCsv(0), "text/csv") }, t("export_all")),
-      h("button", { type: "button", class: "secondary", onclick: async () => download(`sangodiag-backup-${slug}-${stamp}.json`, JSON.stringify(await store.backup({ post: post.name, app: VERSION })), "application/json") }, t("backup"))),
-    h("p", { class: "hint" }, t("backup_hint")),
+    ),
+    backupControl(post),
     h("details", { class: "restore-box" }, h("summary", {}, t("restore")), restoreControl(() => afterUnlock())),
     h("p", { class: "hint" }, state.persistent ? t("storage_ok") : t("storage_warn")),
 
@@ -538,7 +593,7 @@ SCREENS.settings = () => {
     h("details", { class: "restore-box" }, h("summary", {}, t("change_pin")),
       field(t("old_pin"), oldPin), field(t("new_pin"), newPin),
       h("button", { type: "button", class: "secondary", onclick: async () => {
-        if (!/^\d{4,8}$/.test(newPin.value)) { alert(t("pin_short")); return; }
+        if (!PIN_RE.test(newPin.value)) { alert(t("pin_short")); return; }
         const ok = await store.changePin(oldPin.value, newPin.value);
         oldPin.value = newPin.value = "";
         alert(ok ? t("pin_changed") : t("wrong_pin"));

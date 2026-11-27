@@ -286,3 +286,4 @@ h1 { font-size: 24px; line-height: 1.2; margin: 14px 0 10px; }
 .small-primary { width: auto; min-height: var(--tap); font-size: 17px; padding: 0 24px; }
 .settings h2 { font-size: 19px; }
 .settings .danger-link { margin-top: 20px; }
+.banner.warn { background: #FDECEA; border-left-color: var(--refer); }
