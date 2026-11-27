@@ -13,6 +13,7 @@ const APP_FILES = [
   "./js/data.js",
   "./js/store.js",
   "./js/records.js",
+  "./js/severity.js",
   "./icons/logo.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

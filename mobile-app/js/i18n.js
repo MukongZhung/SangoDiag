@@ -483,6 +483,76 @@ const MORE = {
 };
 for (const lang of Object.keys(MORE)) Object.assign(L[lang].ui, MORE[lang]);
 
+// Danger-first triage: waiting-room colours (js/severity.js) and severity names.
+const TRIAGE = {
+  en: {
+    severity: {
+      severe_suspected: "Suspected severe malaria", danger_other: "Danger signs: cause to find",
+      treatment_failure: "Possible treatment failure", on_treatment: "On treatment: review on day 3",
+      uncomplicated_confirmed: "Confirmed uncomplicated malaria", suspected_untested: "Suspected malaria, not yet tested",
+      test_unclear: "Test unclear: repeat it", negative_but_suspicious: "Negative test, malaria still possible",
+      unlikely: "Malaria unlikely", no_signal: "No malaria signal",
+    },
+    priority: { red: "Emergency: see now", yellow: "Priority: see next", green: "Normal queue" },
+    priorityShort: { red: "Emergency", yellow: "Priority", green: "Queue" },
+    prioReason: { tiny_baby: "Baby under 2 months", very_hot_child: "Child under 5 at 39 °C or more", pregnant_fever: "Pregnant with fever" },
+    ui: {
+      door_btn: "At the door: danger check",
+      door_title: "At the door: danger signs first",
+      door_hint: "Tick what you see straight away. The colour updates at once, before the consultation.",
+      emergency_now: "Emergency sign: start emergency care and arrange the transfer now.",
+      danger_refer: "Danger sign: refer urgently. Do not make this patient wait.",
+      no_danger: "No danger sign ticked.",
+      add_waiting: "Add to the waiting room",
+      check_now: "Check this patient now",
+      waiting_h: (n) => `Waiting room (${n})`,
+      waiting_rule: "Emergency first, then priority, then the normal queue. Same colour: first come, first served.",
+      arrived: (hm) => `arrived ${hm}`,
+      remove_waiting: "Remove",
+      remove_waiting_label: (name) => `Remove ${name} from the waiting room`,
+    },
+  },
+  fr: {
+    severity: {
+      severe_suspected: "Paludisme grave suspecté", danger_other: "Signes de danger : cause à chercher",
+      treatment_failure: "Échec thérapeutique possible", on_treatment: "Sous traitement : revoir au jour 3",
+      uncomplicated_confirmed: "Paludisme simple confirmé", suspected_untested: "Paludisme suspecté, pas encore testé",
+      test_unclear: "Test peu clair : à refaire", negative_but_suspicious: "Test négatif, paludisme encore possible",
+      unlikely: "Paludisme peu probable", no_signal: "Aucun signe de paludisme",
+    },
+    priority: { red: "Urgence : voir maintenant", yellow: "Prioritaire : voir ensuite", green: "File normale" },
+    priorityShort: { red: "Urgence", yellow: "Prioritaire", green: "File" },
+    prioReason: { tiny_baby: "Bébé de moins de 2 mois", very_hot_child: "Enfant de moins de 5 ans à 39 °C ou plus", pregnant_fever: "Femme enceinte avec fièvre" },
+    ui: {
+      door_btn: "Accueil : vérifier les signes de danger",
+      door_title: "À l'accueil : les signes de danger d'abord",
+      door_hint: "Cochez ce que vous voyez tout de suite. La couleur se met à jour aussitôt, avant la consultation.",
+      emergency_now: "Signe d'urgence : commencez les soins d'urgence et organisez le transfert maintenant.",
+      danger_refer: "Signe de danger : référer en urgence. Ne pas faire attendre ce patient.",
+      no_danger: "Aucun signe de danger coché.",
+      add_waiting: "Ajouter à la salle d'attente",
+      check_now: "Évaluer ce patient maintenant",
+      waiting_h: (n) => `Salle d'attente (${n})`,
+      waiting_rule: "Urgences d'abord, puis prioritaires, puis file normale. Même couleur : ordre d'arrivée.",
+      arrived: (hm) => `arrivé à ${hm}`,
+      remove_waiting: "Retirer",
+      remove_waiting_label: (name) => `Retirer ${name} de la salle d'attente`,
+    },
+  },
+};
+for (const lang of Object.keys(TRIAGE)) {
+  const T = TRIAGE[lang];
+  L[lang].severity = T.severity; L[lang].priority = T.priority; L[lang].priorityShort = T.priorityShort; L[lang].prioReason = T.prioReason;
+  Object.assign(L[lang].ui, T.ui);
+}
+
+/** One waiting-room reason code ("sign:convulsions", "tiny_baby") in words. */
+export function renderPrioReason(lang, code) {
+  const x = pack(lang);
+  if (code.indexOf("sign:") === 0) { const k = code.slice(5); return x.danger[k] || k; }
+  return x.prioReason[code] || code;
+}
+
 export const LANGS = Object.keys(L);
 
 export function pack(lang) {

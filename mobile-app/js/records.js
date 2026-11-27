@@ -9,7 +9,9 @@
 //   memory    H-MEM-style records (observation 0.9, recommendation 0.6, rec:<ACTION> tag)
 //   ledger    append-only log of every memory write and feedback
 //   outbox    visits waiting to be sent to a SangoDiag server
+//   waiting   today's waiting room: one entry per patient, with the colour given at the door
 import * as store from "./store.js";
+import { byPriority } from "./severity.js";
 import { BUNDLE } from "./data.js";
 
 export const FEEDBACK_DELTAS = { helpful: 0.05, not_helpful: -0.03, wrong: -0.2 };
@@ -170,6 +172,34 @@ export const outbox = () => store.all("outbox");
 export const queue = (item) => store.put("outbox", item);
 export const unqueue = (id) => store.remove("outbox", id);
 
+/* ---------- waiting room (today only) ---------- */
+
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+/** Patients waiting today, red first, then yellow, then green, then by arrival. */
+export function waitingToday() {
+  const from = startOfToday();
+  return store.all("waiting").filter((w) => w.arrivedAt >= from && patient(w.patientId)).sort(byPriority);
+}
+
+/** Add a patient at the door, or update the colour if they are already waiting (keeps the arrival time). */
+export async function enqueue(patientId, door, intake) {
+  const old = store.get("waiting", patientId);
+  const keep = old && old.arrivedAt >= startOfToday();
+  return store.put("waiting", { id: patientId, patientId, level: door.level, emergency: door.emergency, reasons: door.reasons,
+    intake: intake || {}, arrivedAt: keep ? old.arrivedAt : Date.now() });
+}
+
+export async function dequeue(patientId) {
+  if (store.get("waiting", patientId)) await store.remove("waiting", patientId);
+}
+
+/** Drop entries from earlier days, so the list never grows on the phone. */
+export async function clearOldWaiting() {
+  const from = startOfToday();
+  for (const w of store.all("waiting")) if (w.arrivedAt < from) await store.remove("waiting", w.id);
+}
+
 /* ---------- demo data ---------- */
 
 export async function loadDemo() {
@@ -190,7 +220,7 @@ export async function loadDemo() {
 export async function removeDemo() {
   const demoPatients = new Set(patients().filter((p) => p.demo).map((p) => p.id));
   const removedMemory = new Set();
-  for (const kind of ["visit", "memory", "outbox"]) {
+  for (const kind of ["visit", "memory", "outbox", "waiting"]) {
     for (const r of store.all(kind)) {
       if (!demoPatients.has(r.patientId || (r.intake && r.intake.patient_id))) continue;
       if (kind === "memory") removedMemory.add(r.id);

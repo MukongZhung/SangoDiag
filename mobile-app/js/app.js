@@ -1,7 +1,8 @@
 // SangoDiag field app: one short screen in, one clear next step out.
 // Screens: lock, setup, patients (home), patient form, patient page, visit, result, settings.
 import { SYMPTOMS, DANGER_SIGNS, TEST_RESULTS, extractEvidence, triage, describeIntake } from "./triage.js";
-import { LANGS, pack, ui, renderReason, renderStep } from "./i18n.js";
+import { LANGS, pack, ui, renderReason, renderStep, renderPrioReason } from "./i18n.js";
+import { doorPriority, classify, finalPriority } from "./severity.js";
 import { DEMO_CASES } from "./register.js";
 import * as store from "./store.js";
 import * as rec from "./records.js";
@@ -177,6 +178,7 @@ SCREENS.setup = () => {
 
 function afterUnlock() {
   store.askPersistent().then((ok) => { state.persistent = ok; });
+  rec.clearOldWaiting().catch(() => {});
   touch();
   state.stack = [];
   go("home", null, { push: false });
@@ -228,10 +230,31 @@ SCREENS.home = () => {
       h("span", {}, h("b", {}, t("this_month")), " ", t("visits_n", s.visits)),
       s.tested ? h("span", {}, t("positive_n", s.positive, s.tested)) : null,
       s.byAction.REFER_URGENT ? h("span", {}, t("referred_n", s.byAction.REFER_URGENT)) : null),
+    waitingBlock(),
     h("button", { type: "button", class: "primary", onclick: () => go("patientForm", null) }, `+ ${t("new_patient_btn")}`),
     h("div", { class: "searchbox" }, search),
     list);
 };
+
+function waitingBlock() {
+  const list = rec.waitingToday();
+  if (!list.length) return null;
+  const X = x();
+  return h("section", { class: "waiting", "aria-label": t("waiting_h", list.length) },
+    h("h2", {}, t("waiting_h", list.length)),
+    h("p", { class: "hint" }, t("waiting_rule")),
+    h("ol", { class: "wlist" }, ...list.map((w) => {
+      const p = rec.patient(w.patientId);
+      const reasons = (w.reasons || []).map((c) => renderPrioReason(state.lang, c));
+      return h("li", { "data-level": w.level },
+        h("button", { type: "button", class: "wmain", onclick: () => { go("patient", p.id); go("visit", { patientId: p.id, preset: w.intake }); } },
+          h("span", { class: "prio-chip", "data-level": w.level }, X.priorityShort[w.level]),
+          h("span", { class: "pname" }, p.name),
+          h("span", { class: "psub" }, [t("arrived", hm(w.arrivedAt)), ageText(p)].concat(reasons).filter(Boolean).join(" · "))),
+        h("button", { type: "button", class: "wremove", "aria-label": t("remove_waiting_label", p.name),
+          onclick: async () => { await rec.dequeue(p.id); go("home", null, { push: false }); } }, t("remove_waiting")));
+    })));
+}
 
 /* ---------- patient form ---------- */
 SCREENS.patientForm = (id) => {
@@ -288,6 +311,7 @@ SCREENS.patient = (id) => {
       h("p", { class: "hint" }, [p.id, p.phone, p.familyHistory ? t("family_history") : null].filter(Boolean).join(", ")),
       h("button", { type: "button", class: "link", onclick: () => go("patientForm", id) }, t("edit"))),
     h("button", { type: "button", class: "primary", onclick: () => go("visit", { patientId: id }) }, t("new_visit_for")),
+    h("button", { type: "button", class: "secondary wide", onclick: () => go("door", { patientId: id }) }, t("door_btn")),
     h("h2", { class: "spaced" }, t("visits_h")),
     visits.length ? h("ol", { class: "vlist" }, ...visits.map((v) => {
       const m = recs.get(v.id);
@@ -305,10 +329,61 @@ SCREENS.patient = (id) => {
 };
 
 /* ---------- visit (intake) ---------- */
-function chip(key, label, set) {
+function chip(key, label, set, onChange) {
   return h("button", { type: "button", class: "chip", "data-key": key, "aria-pressed": String(set.has(key)),
-    onclick: (e) => { set.has(key) ? set.delete(key) : set.add(key); e.currentTarget.setAttribute("aria-pressed", String(set.has(key))); } }, label);
+    onclick: (e) => { set.has(key) ? set.delete(key) : set.add(key); e.currentTarget.setAttribute("aria-pressed", String(set.has(key))); if (onChange) onChange(); } }, label);
 }
+
+/* ---------- waiting-room colour (danger signs first) ---------- */
+const hm = (ms) => new Date(ms).toLocaleTimeString(state.lang, { hour: "2-digit", minute: "2-digit" });
+
+/** Live banner: the colour from what the nurse can see, before any decision. */
+function prioBanner(door) {
+  const X = x();
+  const msg = door.level === "red" ? (door.emergency ? t("emergency_now") : t("danger_refer")) : null;
+  const reasons = door.reasons.map((c) => renderPrioReason(state.lang, c));
+  return h("div", { class: "prio", "data-level": door.level, role: "status", "aria-live": "polite" },
+    h("p", { class: "prio-level" }, X.priority[door.level]),
+    msg ? h("p", { class: "prio-msg" }, msg) : null,
+    reasons.length ? h("ul", {}, ...reasons.map((r) => h("li", {}, r))) : h("p", { class: "prio-none" }, t("no_danger")));
+}
+
+SCREENS.door = ({ patientId }) => {
+  const p = rec.patient(patientId);
+  const waiting = rec.waitingToday().find((w) => w.patientId === patientId);
+  const pre = (waiting && waiting.intake) || {};
+  const dan = new Set(pre.danger_signs || []);
+  const flags = new Set(pre.pregnant ? ["pregnant"] : []);
+  const age = rec.ageNow(p);
+  const canBePregnant = p.sex === "F" && age !== null && age >= 12 && age <= 50;
+  const temp = h("input", { type: "text", inputmode: "decimal", maxlength: "5", autocomplete: "off", placeholder: state.lang === "fr" ? "38,5" : "38.5", value: nn(pre.temperature_c, "") });
+  const slot = h("div", {});
+  const read = () => {
+    const tv = num(temp.value);
+    return { temperature_c: tv !== null && tv >= 30 && tv <= 45 ? tv : null, pregnant: flags.has("pregnant"), danger_signs: DANGER_SIGNS.filter((d) => dan.has(d)) };
+  };
+  const door = () => { const i = read(); return doorPriority(age, i.temperature_c, i.danger_signs, i.pregnant); };
+  const redraw = () => fill(slot, prioBanner(door()));
+  temp.addEventListener("input", redraw);
+  redraw();
+  return h("form", { novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    await rec.enqueue(p.id, door(), read());
+    go("home", null, { push: false });
+  } },
+  backBtn(p.name),
+  h("h1", {}, t("door_title")),
+  h("div", { class: "who-line" }, h("strong", {}, p.name), h("span", {}, patientSub(p))),
+  h("p", { class: "hint" }, t("door_hint")),
+  // The colour sits above the signs, so it changes where the nurse is looking.
+  h("div", { class: "prio-sticky" }, slot),
+  h("section", { class: "block danger-block" }, h("h2", {}, t("danger_h")),
+    h("div", { class: "chips" }, ...DANGER_SIGNS.map((d) => chip(d, x().danger[d], dan, redraw)))),
+  h("section", { class: "block vitals" }, field(t("temp"), temp)),
+  canBePregnant ? h("section", { class: "block" }, h("div", { class: "chips" }, chip("pregnant", t("pregnant"), flags, redraw))) : null,
+  h("button", { type: "button", class: "secondary wide", onclick: () => go("visit", { patientId: p.id, preset: read() }, { push: false }) }, t("check_now")),
+  h("div", { class: "dock" }, h("button", { class: "primary", type: "submit" }, t("add_waiting"))));
+};
 
 SCREENS.visit = ({ patientId, preset }) => {
   const p = rec.patient(patientId);
@@ -326,6 +401,13 @@ SCREENS.visit = ({ patientId, preset }) => {
   const tests = h("div", { class: "tests", role: "radiogroup" }, ...TEST_RESULTS.map((r) => h("button", { type: "button", role: "radio", "aria-checked": String(test === r), "data-key": r,
     onclick: () => { test = r; tests.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.key === r))); } }, x().tests[r])));
 
+  const prioSlot = h("div", {});
+  const redraw = () => {
+    const tv = num(temp.value);
+    fill(prioSlot, prioBanner(doorPriority(age, tv !== null && tv >= 30 && tv <= 45 ? tv : null, DANGER_SIGNS.filter((d) => dan.has(d)), flags.has("pregnant"))));
+  };
+  temp.addEventListener("input", redraw);
+  redraw();
   return h("form", { novalidate: true, onsubmit: async (e) => {
     e.preventDefault();
     const tv = num(temp.value);
@@ -347,12 +429,14 @@ SCREENS.visit = ({ patientId, preset }) => {
   } },
   backBtn(p.name),
   h("div", { class: "who-line" }, h("strong", {}, p.name), h("span", {}, patientSub(p))),
+  // Danger signs first: any one of them decides the visit, so the nurse sees them before scrolling.
+  h("div", { class: "prio-sticky" }, prioSlot),
+  h("section", { class: "block danger-block" }, h("h2", {}, t("danger_h")), h("p", { class: "hint" }, t("danger_hint")),
+    h("div", { class: "chips" }, ...DANGER_SIGNS.map((d) => chip(d, x().danger[d], dan, redraw)))),
   h("section", { class: "block vitals" }, field(t("temp"), temp), field(t("fever_days"), days)),
   h("section", { class: "block" }, h("div", { class: "chips" },
-    canBePregnant ? chip("pregnant", t("pregnant"), flags) : null, chip("travel", t("travel"), flags), chip("household", t("household"), flags))),
+    canBePregnant ? chip("pregnant", t("pregnant"), flags, redraw) : null, chip("travel", t("travel"), flags), chip("household", t("household"), flags))),
   h("section", { class: "block" }, h("h2", {}, t("symptoms_h")), h("div", { class: "chips" }, ...SYMPTOMS.map((s) => chip(s, x().symptoms[s], sym)))),
-  h("section", { class: "block danger-block" }, h("h2", {}, t("danger_h")), h("p", { class: "hint" }, t("danger_hint")),
-    h("div", { class: "chips" }, ...DANGER_SIGNS.map((d) => chip(d, x().danger[d], dan)))),
   h("section", { class: "block" }, h("h2", {}, t("test_h")), tests),
   h("section", { class: "block" }, field(t("notes"), notes), err),
   h("div", { class: "dock" }, h("button", { class: "primary", type: "submit" }, t("check"))));
@@ -363,11 +447,15 @@ async function decide(p, intake) {
   const memories = rec.recall(p.id);
   const ev = extractEvidence(rec.evidenceRows(p), memories, null, p.id, now);
   const result = triage(intake, ev);
+  const door = doorPriority(intake.age_years, intake.temperature_c, intake.danger_signs, intake.pregnant);
+  result.severity = classify(intake, result);
+  result.priority = finalPriority(door, result.severity);
   const today = rec.localDate(now);
   const zone = ev.endemic_zone ? `${ev.village} ${ev.endemic_zone} zone` : "zone unknown";
   const visit = await rec.saveVisit({ patientId: p.id, intake, result, evidence: ev,
     observation: `Visit ${today}: ${describeIntake(intake)}.`,
     recommendation: `Visit ${today}: SangoDiag advised '${pack("en").actions[result.action]}' (malaria score ${result.score}/100, ${result.level}; ${zone}; test: ${intake.test_result}).` });
+  await rec.dequeue(p.id);   // seen: leaves the waiting room
   // the result replaces the visit form in history
   go("result", { patientId: p.id, intake, ev, result, memories, visitId: visit.id }, { push: false });
   if (state.server) {
@@ -412,6 +500,7 @@ SCREENS.result = ({ patientId, result, memories }) => {
     h("div", { class: "slab reveal", "data-action": result.action },
       h("p", { class: "who" }, `${p.name}, ${patientSub(p)}`),
       h("p", { class: "step" }, X.actions[result.action]),
+      result.severity ? h("p", { class: "sev" }, h("span", { class: "prio-chip", "data-level": result.priority }, X.priorityShort[result.priority]), " ", X.severity[result.severity]) : null,
       h("p", { class: "engine" }, t("engine_local"))),
     h("div", { class: "score" },
       h("p", { class: "score-label" }, t("score")),

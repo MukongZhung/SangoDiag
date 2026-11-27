@@ -63,6 +63,25 @@ with sync_playwright() as p:
     pg.click(".vlist li:nth-child(2) .feedback .yes"); pg.wait_for_selector(".vlist")
     pg.wait_for_timeout(300); print("6 visits on patient page:", pg.locator(".vlist li").count(), "| li1:", pg.inner_text(".vlist li:nth-child(1)").replace("\n"," / "), "| li2:", pg.inner_text(".vlist li:nth-child(2)").replace("\n"," / "))
     shot(pg, "05-patient-page-fr")
+    # at the door: danger sign -> red at once -> waiting room -> visit pre-filled -> severity named -> leaves the room
+    pg.click("text=Accueil : vérifier les signes de danger"); pg.wait_for_selector(".prio")
+    print("6a door, nothing ticked:", pg.get_attribute(".prio", "data-level"))
+    pg.locator("label.field", has_text="Température").locator("input").fill("39,4")
+    pg.click("button.chip:has-text('Vomit tout')"); lvl = pg.get_attribute(".prio", "data-level")
+    print("6b door, vomits everything:", lvl, "|", pg.inner_text(".prio .prio-level")); assert lvl == "red"
+    shot(pg, "05b-door-red-fr", False)
+    pg.click("text=Ajouter à la salle d'attente"); pg.wait_for_selector(".wlist li")
+    print("6c waiting room:", pg.inner_text(".waiting h2"), "|", pg.inner_text(".wlist li .psub"))
+    shot(pg, "05c-waiting-room-fr", False)
+    pg.click(".wlist .wmain"); pg.wait_for_selector(".who-line")
+    assert pg.get_attribute(".danger-block button.chip[data-key=vomits_everything]", "aria-pressed") == "true"
+    pg.click(".dock button[type=submit]"); pg.wait_for_selector(".slab .sev")
+    sev = pg.inner_text(".slab .sev"); print("6d result:", pg.get_attribute(".slab", "data-action"), "|", sev.replace("\n", " "))
+    assert "Paludisme grave suspecté" in sev
+    pg.click("#result .dock button"); pg.click(".back"); pg.wait_for_selector(".plist")
+    assert pg.locator(".wlist li").count() == 0, "a seen patient leaves the waiting room"
+    print("6e waiting room after the visit: empty")
+    pg.click(".plist li button"); pg.wait_for_selector(".phead")
     # reload offline -> lock, wrong PIN, right PIN
     pg.reload(); pg.wait_for_selector("form.lock")
     pg.fill("input.pin", "111111"); pg.click("form.lock button[type=submit]"); pg.wait_for_selector("text=Code incorrect")
