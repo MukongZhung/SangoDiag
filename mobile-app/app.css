@@ -20,6 +20,7 @@
   --rdt: #F2B705;
   --lab: #1F5FAE;
   --other: #2D6A78;
+  --cont: #7E3F98;       /* continue treatment, review on day 3 */
   --std: #5E5873;
 
   --radius-s: 8px;
@@ -137,6 +138,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--violet); outline
 .slab[data-action="TREAT_PER_PROTOCOL"] { --slab: var(--treat); }
 .slab[data-action="SEND_LAB"] { --slab: var(--lab); }
 .slab[data-action="OTHER_CAUSE"] { --slab: var(--other); }
+.slab[data-action="CONTINUE_TREATMENT"] { --slab: var(--cont); }
 .slab .who { font-size: 15px; opacity: .9; margin: 0 0 6px; }
 .slab .step { font-size: clamp(30px, 8.5vw, 40px); line-height: 1.08; font-weight: 800; margin: 0; letter-spacing: -.3px; }
 .slab .engine { font-size: 13px; margin: 12px 0 0; opacity: .85; }
@@ -268,6 +270,7 @@ h1 { font-size: 24px; line-height: 1.2; margin: 14px 0 10px; }
 [data-action="DO_RDT"] { --act: #B98A00; }
 [data-action="SEND_LAB"] { --act: var(--lab); }
 [data-action="OTHER_CAUSE"] { --act: var(--other); }
+[data-action="CONTINUE_TREATMENT"] { --act: var(--cont); }
 .plist .plast, .vlist li { border-left-color: var(--act, var(--std)); }
 
 .phead { padding: 4px 0 14px; }

@@ -43,7 +43,7 @@ She can mark an earlier recommendation as right or wrong. H-MEM adjusts its trus
 | Plan | Nemotron 3.5 Lightning (fast lane) decides which facts it needs and writes the SQL as `run_sql` tool calls | `agent/agent.py` `_plan_round` |
 | Execute | Each statement goes to Zetaris over REST; SQL errors go back to the planner so it can fix them | `agent/tools_zetaris.py` |
 | Critique 1 | Is the village, the endemic zone and the visit history there? If not, the planner gets the critique and revises (1 round). Still missing: a baseline query, labelled as written by code | `agent/agent.py` `_coverage` |
-| Decide | Rules turn the evidence into one next step. Test before treat; any danger sign means referral; fever within 28 days of a treated episode (from H-MEM) means possible treatment failure | `agent/triage.py` |
+| Decide | Rules turn the evidence into one next step. Test before treat; any danger sign means referral; fever or a positive test after treatment (from H-MEM) means: days 0 to 2, continue the course and review on day 3; days 3 to 28, possible treatment failure, so microscopy | `agent/triage.py` |
 | Report | Nemotron 3 Super (deep lane) explains the decision for the nurse | `agent/agent.py` `_reporter_system` |
 | Critique 2 | Rejects drafts that cite queries that don't exist, give doses, suggest antimalarials before a positive test, or forget to say "refer". The reporter rewrites, up to 2 rounds; after that the rules' own summary is shown instead | `agent/agent.py` `critique_report` |
 | Remember | H-MEM stores the nurse's observation (confidence 0.9) and the recommendation (0.6), scoped to this patient | `agent/engine_h_mem.py` |

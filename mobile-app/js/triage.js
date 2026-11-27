@@ -6,8 +6,10 @@
 // Demo protocol, not clinically validated:
 //   - Test before treat.
 //   - Any danger sign means urgent referral.
-//   - Fever within 28 days of a treated episode (patient memory) means possible
-//     treatment failure: send for microscopy / clinician review.
+//   - Fever, or a positive test, after a treated episode (patient memory):
+//     days 0 to 2 continue the course and review on day 3 (WHO counts treatment
+//     failure from day 3; an RDT stays positive for weeks after a cure);
+//     days 3 to 28 possible treatment failure: send for microscopy / clinician review.
 //   - SangoDiag never computes drug doses.
 
 // a ?? b, written out so older phones (Chrome before 80) can run it.
@@ -24,7 +26,7 @@ export const DANGER_SIGNS = ["cannot_drink", "vomits_everything", "convulsions",
 export const TEST_RESULTS = ["not_done", "rdt_positive", "rdt_negative", "smear_positive",
   "smear_negative", "inconclusive"];
 
-export const ACTIONS = ["REFER_URGENT", "TREAT_PER_PROTOCOL", "DO_RDT", "SEND_LAB", "OTHER_CAUSE", "STANDARD_CARE"];
+export const ACTIONS = ["REFER_URGENT", "TREAT_PER_PROTOCOL", "DO_RDT", "SEND_LAB", "CONTINUE_TREATMENT", "OTHER_CAUSE", "STANDARD_CARE"];
 
 const num = (v) => {
   if (v === null || v === undefined || v === "") return null;
@@ -191,9 +193,15 @@ export function triage(intake, ev) {
   if (dangerSigns.length) {
     action = "REFER_URGENT";
     steps = [{ key: "s_refer_1", params: { signs: dangerSigns } }, { key: "s_refer_2" }, { key: "s_refer_3" }];
-  } else if (fever && ev.recent_treatment_days !== null) {
-    action = "SEND_LAB";
-    steps = [{ key: "s_fail_1", params: { days: ev.recent_treatment_days } }, { key: "s_fail_2" }];
+  } else if (ev.recent_treatment_days !== null && (fever || positive)) {
+    const days = ev.recent_treatment_days;
+    if (days <= 2) {
+      action = "CONTINUE_TREATMENT";
+      steps = [{ key: "s_cont_1", params: { days } }, { key: "s_cont_2" }, { key: "s_cont_3" }, { key: "s_cont_4" }];
+    } else {
+      action = "SEND_LAB";
+      steps = [{ key: "s_fail_1", params: { days, fever } }, { key: "s_fail_2" }];
+    }
   } else if (positive) {
     action = "TREAT_PER_PROTOCOL";
     steps = [{ key: "s_treat_1" }, { key: "s_treat_2" }, { key: "s_treat_3" }];

@@ -57,8 +57,8 @@
     "expected_action": "REFER_URGENT"
   },
   "follow_up": {
-    "label": "5. Fever is back after treatment (Ebolowa, run case 1 first)",
-    "story": "Same Ebolowa patient, fever again a few days after being treated. H-MEM remembers the treatment.",
+    "label": "5. Fever again soon after treatment (Ebolowa, run case 1 first)",
+    "story": "Same Ebolowa patient, feverish again soon after being treated. H-MEM remembers the treatment, so the advice changes: within 2 days of starting treatment, continue the course and review on day 3. From day 3 to day 28 it would send for microscopy (possible treatment failure).",
     "intake": {
       "patient_id": "b2d4f6a8-3c5e-4d7f-9a21-2b3c4d5e6f02",
       "temperature_c": 38.7,
@@ -68,7 +68,7 @@
       "danger_signs": [],
       "test_result": "not_done"
     },
-    "expected_action": "SEND_LAB",
+    "expected_action": "CONTINUE_TREATMENT",
     "needs": "clear_malaria"
   }
 }

@@ -61,9 +61,21 @@ with open(os.path.join(ROOT, "examples", "demo_cases.json"), encoding="utf-8") a
 for key, c in demo.items():
     mem = []
     if c.get("needs"):
-        mem = [{"id": "m1", "tags": ["rec:TREAT_PER_PROTOCOL"], "timestamp": NOW - 3 * DAY}]
+        mem = [{"id": "m1", "tags": ["rec:TREAT_PER_PROTOCOL"], "timestamp": NOW}]   # run right after case 1
     cases.append({"name": f"demo:{key}", "intake": c["intake"], "village": None, "memory": mem,
                   "expected_action": c["expected_action"]})
+
+# Treatment window edges: days 0-2 continue the course, 3-28 microscopy, 29+ a new episode;
+# fever or a positive test without fever; a later "continue" record must not reset the clock.
+pid0 = PATIENTS[0]["patient_id"]
+for days in [0, 1, 2, 3, 4, 27, 28, 29]:
+    for test, symptoms, temp in [("not_done", ["fever"], 38.6), ("rdt_positive", [], 36.9), ("smear_positive", ["fever"], 39.1),
+                                 ("rdt_negative", [], 36.8)]:
+        mem = [{"id": f"w{days}", "tags": ["rec:TREAT_PER_PROTOCOL"], "timestamp": NOW - days * DAY},
+               {"id": f"c{days}", "tags": ["rec:CONTINUE_TREATMENT"], "timestamp": NOW - max(days - 1, 0) * DAY}]
+        cases.append({"name": f"window:{days}:{test}", "village": None, "memory": mem,
+                      "intake": {"patient_id": pid0, "temperature_c": temp, "symptoms": symptoms, "danger_signs": [],
+                                 "test_result": test}})
 
 ids = [p["patient_id"] for p in PATIENTS] + ["new-patient"]
 villages = [r["village"] for r in EPI] + [None]

@@ -27,14 +27,14 @@ The Kotlin prototype in `app/` stays in the repository as the hackathon field de
 1. **First start:** chooses a PIN, enters the health post, the district and the villages it serves (endemic zone and active cases this week, from the district's weekly report). Or restores a backup from another phone.
 2. **Every day:** unlocks with the PIN, searches the patient by name, ID, phone or village, or registers a new one (name, sex, age, village, phone, malaria in the family). Each patient gets an ID like `SD-QT7HGS`.
 3. **Each visit:** temperature, days of fever, symptoms, danger signs, test result. *Check this patient* gives one next step, the reasons and their sources, what to do now, and other causes to keep in mind.
-4. **Next visit:** SangoDiag remembers the earlier visits. A fever within 28 days of treatment turns the advice into "Send for microscopy / clinician review". The nurse marks earlier advice right or wrong.
+4. **Next visit:** SangoDiag remembers the earlier visits. Fever (or a positive RDT) within 2 days of starting treatment gives "Continue treatment: review on day 3", because early fever is common and an RDT stays positive for weeks. From day 3 to day 28 it gives "Send for microscopy / clinician review" (possible treatment failure). The nurse marks earlier advice right or wrong.
 5. **End of month:** Settings > *Export this month's visits (CSV)* for the report, and *Save a backup file*.
 
 ## What runs on the phone
 
 | Piece | File | What it does |
 |---|---|---|
-| Rules | `js/triage.js` | Line-by-line port of `agent/triage.py`: test before treat, danger signs mean referral, fever within 28 days of treatment means microscopy. `tests/parity.test.mjs` checks 405 intakes against the Python rules: same score, same next step, same reasons, word for word |
+| Rules | `js/triage.js` | Line-by-line port of `agent/triage.py`: test before treat, danger signs mean referral, days 0 to 2 after treatment continue the course, days 3 to 28 mean microscopy. `tests/parity.test.mjs` checks 437 intakes against the Python rules: same score, same next step, same reasons, word for word |
 | Encrypted store | `js/store.js` | Everything is encrypted on the phone with a key made from the PIN (PBKDF2-SHA256, 210,000 rounds, AES-GCM 256). Locks itself after 5 minutes without use. A forgotten PIN cannot be recovered: the data can only be erased, or restored from a backup with that backup's PIN |
 | Register | `js/records.js` | The health post's own patients, villages and visits. The rules read them in the same shape as the server's Zetaris queries: `[Q1]` patient register, `[Q2]` village data, `[Q3]` earlier visits, `[MEM]` patient memory, `[NURSE]` what she entered |
 | Memory | `js/records.js` | A light H-MEM: observation (0.9) and recommendation (0.6) per visit, right/wrong feedback (+0.05 / −0.20, H-MEM deltas), append-only ledger |
