@@ -24,22 +24,25 @@ The Kotlin prototype in `app/` stays in the repository as the hackathon field de
 
 ## What the nurse does
 
-1. **First start:** chooses a PIN, enters the health post, the district and the villages it serves (endemic zone and active cases this week, from the district's weekly report). Or restores a backup from another phone.
+1. **First start:** chooses a PIN of 6 to 8 digits, enters the health post, the district and the villages it serves (endemic zone and active cases this week, from the district's weekly report). Or restores a backup from another phone.
 2. **Every day:** unlocks with the PIN, searches the patient by name, ID, phone or village, or registers a new one (name, sex, age, village, phone, malaria in the family). Each patient gets an ID like `SD-QT7HGS`.
-3. **Each visit:** temperature, days of fever, symptoms, danger signs, test result. *Check this patient* gives one next step, the reasons and their sources, what to do now, and other causes to keep in mind.
-4. **Next visit:** SangoDiag remembers the earlier visits. A fever within 28 days of treatment turns the advice into "Send for microscopy / clinician review". The nurse marks earlier advice right or wrong.
-5. **End of month:** Settings > *Export this month's visits (CSV)* for the report, and *Save a backup file*.
+3. **At the door (optional):** from the patient page, *At the door: danger check*. She ticks danger signs, temperature and pregnancy, and a colour appears at once: **red** (any danger sign: refer now; convulsions, coma or breathing difficulty also mean start emergency care), **yellow** (baby under 2 months, child under 5 at 39 °C or more, pregnant with fever), **green** (normal queue). *Add to the waiting room* puts the patient on the home screen, red first, then yellow, then green.
+4. **Each visit:** danger signs first (the colour updates live above them), then temperature, days of fever, symptoms and test result. *Check this patient* gives one next step, the picture in clinic words (suspected severe malaria, confirmed uncomplicated malaria, possible treatment failure, on treatment...), the reasons and their sources, what to do now, and other causes to keep in mind. The patient then leaves the waiting room.
+5. **Next visit:** SangoDiag remembers the earlier visits. Fever (or a positive RDT) within 2 days of starting treatment gives "Continue treatment: review on day 3", because early fever is common and an RDT stays positive for weeks. From day 3 to day 28 it gives "Send for microscopy / clinician review" (possible treatment failure). The nurse marks earlier advice right or wrong.
+6. **End of month:** Settings > *District summary* (numbers only, ready for the district report), and *Save a backup file* with its passphrase.
 
 ## What runs on the phone
 
 | Piece | File | What it does |
 |---|---|---|
-| Rules | `js/triage.js` | Line-by-line port of `agent/triage.py`: test before treat, danger signs mean referral, fever within 28 days of treatment means microscopy. `tests/parity.test.mjs` checks 405 intakes against the Python rules: same score, same next step, same reasons, word for word |
-| Encrypted store | `js/store.js` | Everything is encrypted on the phone with a key made from the PIN (PBKDF2-SHA256, 210,000 rounds, AES-GCM 256). Locks itself after 5 minutes without use. A forgotten PIN cannot be recovered: the data can only be erased, or restored from a backup with that backup's PIN |
+| Rules | `js/triage.js` | Line-by-line port of `agent/triage.py`: test before treat, danger signs mean referral, days 0 to 2 after treatment continue the course, days 3 to 28 mean microscopy. `tests/parity.test.mjs` checks 437 intakes against the Python rules: same score, same next step, same reasons, word for word |
+| Encrypted store | `js/store.js` | Everything is encrypted on the phone with a key made from the PIN (6 to 8 digits; PBKDF2-SHA256, 210,000 rounds, AES-GCM 256). Locks itself after 5 minutes without use. After 5 wrong PINs the phone waits 30 s, then 1, 2, 4 min... up to 30 min. A forgotten PIN cannot be recovered: the data can only be erased, or restored from a backup |
+| Triage colours | `js/severity.js` | Waiting-room colour at the door (inspired by WHO ETAT) and the severity name after the check. Pure functions, tested in `tests/severity.test.mjs` |
 | Register | `js/records.js` | The health post's own patients, villages and visits. The rules read them in the same shape as the server's Zetaris queries: `[Q1]` patient register, `[Q2]` village data, `[Q3]` earlier visits, `[MEM]` patient memory, `[NURSE]` what she entered |
 | Memory | `js/records.js` | A light H-MEM: observation (0.9) and recommendation (0.6) per visit, right/wrong feedback (+0.05 / −0.20, H-MEM deltas), append-only ledger |
-| Reports | `js/records.js` | Monthly CSV for Excel or Google Sheets: one row per visit, patient IDs but no names or phone numbers |
-| Backup | `js/store.js` | A JSON file of the encrypted records. Opens only with the PIN in use when it was saved. Use it to move to a new phone or recover a lost one |
+| Reports | `js/records.js` | **District summary**: counts only (consultations, tests, positives, advice given, suspected severe malaria, possible treatment failures) by under 5 / 5 and over / pregnant women, for this month or last month. **Visit CSV**: one row per visit with patient ID, age, sex, village and date but no names or phone numbers. That makes it pseudonymized, not anonymous, so it stays at the health post |
+| Backup | `js/store.js` | One encrypted JSON file, sealed with a separate passphrase of 10+ characters (PBKDF2-SHA256, 600,000 rounds, AES-GCM 256), not with the PIN, because backup files travel. Restoring on a new phone asks for the passphrase and a new PIN. Backups made before v0.3 still open with their PIN |
+| Usability timer | `js/app.js` | Time from opening a visit to its next step, saved per visit (`seconds_to_decision` in the visit CSV, median in Settings). Used by the 5-nurse test in `docs/usability-test.md` |
 | Offline | `sw.js` | Keeps every app file on the phone; serves them first, refreshes them when online |
 | Languages | `js/i18n.js` | French and English (follows the phone's language at first start) |
 | Demo data | Settings | Synthetic patients and the 5 demo cases can be added for training and removed before the pilot |
@@ -62,7 +65,13 @@ On first start choose *Try with demo data first*. Then Settings (the sliders ico
 
 To test offline: open the app once, then in Chrome DevTools > Network choose *Offline* and reload. It still opens and decides.
 
-The full offline flow (setup, PIN, register, two visits, memory, wrong PIN, CSV, backup, erase, restore) is automated in `tests/e2e_offline.py`.
+The full offline flow (setup, PIN rule, register, two visits, memory, door check and waiting room, wrong PINs and the wait, CSV, district summary, passphrase backup, erase, restore with a new PIN) is automated in `tests/e2e_offline.py`:
+
+```bash
+python3 mobile-app/tests/e2e_offline.py mobile-app /tmp/sangodiag-shots
+```
+
+`tests/old-chrome.test.mjs` fails if newer JavaScript syntax (`??`, `?.`, `||=`...) slips into the app, so it keeps running on Chrome 61+.
 
 ## Put it on a phone
 
@@ -119,7 +128,9 @@ After changing `synthetic_data/` or `examples/demo_cases.json`, run `python3 mob
 
 ## Honest limits
 
-- **Real patients need approval first.** The app is built to hold real patient data safely (encrypted, PIN, no names in exports), but a pilot with real patients in Cameroon needs ethics approval (CNERSH or a regional ethics committee), the district health service's agreement, and each patient's consent. Start with demo data and training until that is in place.
+- **Real patients need approval first.** The app is built to hold real patient data safely (encrypted, PIN, passphrase backups, count-only district summary), but a pilot with real patients in Cameroon needs ethics approval (CNERSH or a regional ethics committee), the district health service's agreement, and each patient's consent. Start with demo data and training until that is in place.
+- **A PIN is not a password.** Wrong PINs make the phone wait, but someone who copies the phone's storage could still guess 1,000,000 PINs on a computer. That is why backups use a passphrase. Phone-level protection (screen lock, encrypted phone) still matters.
+- **Waiting-room colours are a demo too.** They simplify WHO ETAT and have not been validated with nurses. The waiting room keeps today's patients only.
 - **One phone, one register.** Two nurses on two phones have two separate registers. Moving data between phones is by backup file. Shared registers need a server, which is the next step.
 - **Demo protocol.** The rules follow WHO test-before-treat and common danger signs but are not clinically validated. Doses are left to the national protocol chart.
 - **Data stays on the phone** unless a server address is set. Clearing Chrome's site data, or losing the phone, loses the data: make a backup every week. Installing the app makes Chrome keep the data even when space is low.

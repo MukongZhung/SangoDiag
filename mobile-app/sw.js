@@ -1,6 +1,6 @@
 // SangoDiag service worker: keeps the whole app on the phone so it opens and decides with no network.
 // Bump VERSION whenever a file changes, so phones pick up the new copy on their next connection.
-const VERSION = "sangodiag-v0.2.3";
+const VERSION = "sangodiag-v0.3.0";
 const APP_FILES = [
   "./",
   "./index.html",
@@ -13,6 +13,7 @@ const APP_FILES = [
   "./js/data.js",
   "./js/store.js",
   "./js/records.js",
+  "./js/severity.js",
   "./icons/logo.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

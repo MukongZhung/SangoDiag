@@ -9,7 +9,9 @@
 //   memory    H-MEM-style records (observation 0.9, recommendation 0.6, rec:<ACTION> tag)
 //   ledger    append-only log of every memory write and feedback
 //   outbox    visits waiting to be sent to a SangoDiag server
+//   waiting   today's waiting room: one entry per patient, with the colour given at the door
 import * as store from "./store.js";
+import { byPriority } from "./severity.js";
 import { BUNDLE } from "./data.js";
 
 export const FEEDBACK_DELTAS = { helpful: 0.05, not_helpful: -0.03, wrong: -0.2 };
@@ -112,7 +114,8 @@ export async function saveVisit({ patientId, intake, result, evidence, observati
   const at = Date.now();
   const visit = { id: store.newId("visit-"), patientId, at, intake, action: result.action, score: result.score,
     level: result.level, confidence: result.confidence, abstain: result.abstain,
-    village: evidence.village, zone: evidence.endemic_zone, feedback: null };
+    village: evidence.village, zone: evidence.endemic_zone, feedback: null,
+    severity: result.severity || null, priority: result.priority || null, durationMs: result.durationMs || null };
   await store.put("visit", visit);
   const obs = { id: store.newId("m-"), patientId, content: observation, source: "nurse_intake", confidence: 0.9,
     tags: ["clinical", "event:chat_message", `run:${visit.id}`], timestamp: at, kind: "observation", visitId: visit.id };
@@ -170,6 +173,34 @@ export const outbox = () => store.all("outbox");
 export const queue = (item) => store.put("outbox", item);
 export const unqueue = (id) => store.remove("outbox", id);
 
+/* ---------- waiting room (today only) ---------- */
+
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+/** Patients waiting today, red first, then yellow, then green, then by arrival. */
+export function waitingToday() {
+  const from = startOfToday();
+  return store.all("waiting").filter((w) => w.arrivedAt >= from && patient(w.patientId)).sort(byPriority);
+}
+
+/** Add a patient at the door, or update the colour if they are already waiting (keeps the arrival time). */
+export async function enqueue(patientId, door, intake) {
+  const old = store.get("waiting", patientId);
+  const keep = old && old.arrivedAt >= startOfToday();
+  return store.put("waiting", { id: patientId, patientId, level: door.level, emergency: door.emergency, reasons: door.reasons,
+    intake: intake || {}, arrivedAt: keep ? old.arrivedAt : Date.now() });
+}
+
+export async function dequeue(patientId) {
+  if (store.get("waiting", patientId)) await store.remove("waiting", patientId);
+}
+
+/** Drop entries from earlier days, so the list never grows on the phone. */
+export async function clearOldWaiting() {
+  const from = startOfToday();
+  for (const w of store.all("waiting")) if (w.arrivedAt < from) await store.remove("waiting", w.id);
+}
+
 /* ---------- demo data ---------- */
 
 export async function loadDemo() {
@@ -190,7 +221,7 @@ export async function loadDemo() {
 export async function removeDemo() {
   const demoPatients = new Set(patients().filter((p) => p.demo).map((p) => p.id));
   const removedMemory = new Set();
-  for (const kind of ["visit", "memory", "outbox"]) {
+  for (const kind of ["visit", "memory", "outbox", "waiting"]) {
     for (const r of store.all(kind)) {
       if (!demoPatients.has(r.patientId || (r.intake && r.intake.patient_id))) continue;
       if (kind === "memory") removedMemory.add(r.id);
@@ -212,19 +243,23 @@ const csvCell = (v) => {
   return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-/** One row per visit, for the monthly report. Names and phone numbers are left out. */
+/**
+ * One row per visit. Names and phone numbers are left out, but the file is
+ * pseudonymized, not anonymous: patient ID, age, sex, village and date together can
+ * point to one person in a small village. Share the district summary instead.
+ */
 export function visitsCsv(fromMs = 0) {
   const post = getPost() || {};
   const head = ["date", "time", "health_post", "district", "patient_id", "sex", "age_years", "village", "endemic_zone",
     "temperature_c", "fever_days", "pregnant", "symptoms", "danger_signs", "test_result", "next_step", "malaria_score",
-    "confidence", "weak_suggestion", "nurse_feedback", "demo"];
+    "confidence", "weak_suggestion", "nurse_feedback", "severity", "seconds_to_decision", "demo"];
   const rows = allVisits().filter((v) => v.at >= fromMs).reverse().map((v) => {
     const p = patient(v.patientId) || {};
     const d = new Date(v.at);
     return [localDate(v.at), d.toTimeString().slice(0, 5), post.name, post.district, v.patientId, p.sex,
       v.intake.age_years, v.village, v.zone, v.intake.temperature_c, v.intake.fever_days, v.intake.pregnant ? "yes" : "no",
       v.intake.symptoms.join(" "), v.intake.danger_signs.join(" "), v.intake.test_result, v.action, v.score, v.confidence,
-      v.abstain ? "yes" : "no", v.feedback || "", p.demo ? "yes" : "no"];
+      v.abstain ? "yes" : "no", v.feedback || "", v.severity || "", v.durationMs ? Math.round(v.durationMs / 1000) : "", p.demo ? "yes" : "no"];
   });
   return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
 }
@@ -237,4 +272,78 @@ export function summary(fromMs) {
   const tested = vs.filter((v) => v.intake.test_result !== "not_done");
   const positive = tested.filter((v) => ["rdt_positive", "smear_positive"].includes(v.intake.test_result));
   return { visits: vs.length, byAction: by, tested: tested.length, positive: positive.length };
+}
+
+/* ---------- district summary: counts only ---------- */
+
+export const SUMMARY_ROWS = [
+  "consultations", "patients", "febrile", "tested", "rdt_done", "rdt_positive", "smear_done", "smear_positive",
+  "confirmed", "positivity_pct", "adv_treat", "adv_continue", "adv_refer", "severe_suspected", "adv_lab",
+  "treatment_failure", "adv_other", "adv_rdt",
+];
+
+/**
+ * Monthly counts for the district report, by age group. No patient IDs, names, villages
+ * or dates: only numbers, so the file can be shared as it is. Demo patients are left out.
+ * Counts are visits (consultations), except "patients" (different patients seen).
+ * "adv_*" rows count SangoDiag's advice; the nurse's decision may differ.
+ */
+export function districtSummary(fromMs, toMs) {
+  const groups = ["under5", "over5", "pregnant", "total"];
+  const out = {};
+  for (const k of SUMMARY_ROWS) { out[k] = {}; for (const g of groups) out[k][g] = 0; }
+  const seen = {}; for (const g of groups) seen[g] = new Set();
+  const vs = allVisits().filter((v) => v.at >= fromMs && v.at < toMs && !(patient(v.patientId) || {}).demo);
+  for (const v of vs) {
+    const i = v.intake || {};
+    const age = i.age_years;
+    const gs = ["total", age !== null && age !== undefined && age < 5 ? "under5" : "over5"];
+    if (i.pregnant) gs.push("pregnant");
+    const test = i.test_result || "not_done";
+    const fever = (i.symptoms || []).indexOf("fever") >= 0 || (i.temperature_c !== null && i.temperature_c !== undefined && i.temperature_c >= 37.5);
+    const positive = test === "rdt_positive" || test === "smear_positive";
+    const flags = {
+      consultations: true, febrile: fever, tested: test !== "not_done",
+      rdt_done: test.indexOf("rdt_") === 0, rdt_positive: test === "rdt_positive",
+      smear_done: test.indexOf("smear_") === 0, smear_positive: test === "smear_positive",
+      confirmed: positive,
+      adv_treat: v.action === "TREAT_PER_PROTOCOL", adv_continue: v.action === "CONTINUE_TREATMENT",
+      adv_refer: v.action === "REFER_URGENT", severe_suspected: (i.danger_signs || []).length > 0 && (fever || positive),
+      adv_lab: v.action === "SEND_LAB", treatment_failure: v.severity === "treatment_failure",
+      adv_other: v.action === "OTHER_CAUSE", adv_rdt: v.action === "DO_RDT",
+    };
+    for (const g of gs) {
+      for (const k of Object.keys(flags)) if (flags[k]) out[k][g] += 1;
+      seen[g].add(v.patientId);
+    }
+  }
+  for (const g of groups) {
+    out.patients[g] = seen[g].size;
+    const tested = out.rdt_done[g] + out.smear_done[g];
+    out.positivity_pct[g] = tested ? Math.round((100 * (out.rdt_positive[g] + out.smear_positive[g])) / tested) : 0;
+  }
+  return { counts: out, visits: vs.length };
+}
+
+/** "2026-11" in the phone's own time zone (toISOString would use UTC and can give the previous month). */
+export function monthLabel(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** The summary as a CSV, with row and column names in the nurse's language. */
+export function districtSummaryCsv(fromMs, toMs, words) {
+  const post = getPost() || {};
+  const s = districtSummary(fromMs, toMs);
+  const month = monthLabel(fromMs);
+  const lines = [
+    [words.title], [words.post, post.name || ""], [words.district, post.district || ""], [words.month, month],
+    [words.note], [],
+    [words.indicator, words.under5, words.over5, words.pregnant, words.total],
+  ];
+  for (const k of SUMMARY_ROWS) {
+    const c = s.counts[k];
+    lines.push([words.rows[k] || k, c.under5, c.over5, c.pregnant, c.total]);
+  }
+  return lines.map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
 }

@@ -219,7 +219,9 @@ def test_hmem_changes_the_next_decision():
     assert first.triage["action"] == "TREAT_PER_PROTOCOL"
     follow = run_case(Intake(**cases["follow_up"]["intake"]), model_mode="offline", data_mode="local")
     assert follow.memory["count"] >= 2
-    assert follow.triage["action"] == "SEND_LAB"           # possible treatment failure, from memory
+    # Same day as the treatment: memory changes the advice to "continue the course, review on day 3"
+    # (from day 3 it becomes SEND_LAB, see tests/test_treatment_window.py)
+    assert follow.triage["action"] == "CONTINUE_TREATMENT"
     assert any(r["cite"].startswith("MEM") for r in follow.triage["reasons"])
 
 

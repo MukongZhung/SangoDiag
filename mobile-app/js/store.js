@@ -8,13 +8,31 @@
 //
 // After unlocking, records are decrypted into memory; every change is encrypted and
 // written straight back. Lock() forgets the key and the decrypted copy.
+//
+// What a PIN can and cannot do: a 6-digit PIN has 1 000 000 combinations. That stops
+// someone trying codes on the phone (and wrong PINs now make the phone wait longer and
+// longer), but a copied database could still be guessed on a computer. Backup files
+// travel (USB keys, messaging apps), so since v0.3 they are sealed with a separate
+// passphrase of 10+ characters and a slower key (600 000 rounds), not with the PIN.
 
 const DB_NAME = "sangodiag-v2";
 const ITERATIONS = 210000;
+const BACKUP_ITERATIONS = 600000;
+export const MIN_PIN = 6;
+export const MIN_PASSPHRASE = 10;
+// After 5 wrong PINs the phone waits 30 s, then 1 min, 2 min, ... up to 30 min.
+const FREE_TRIES = 5;
+const MAX_WAIT_MS = 30 * 60 * 1000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+// In chunks: spreading a large buffer into one call overflows the stack on phones.
+function b64(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 function openDb() {
@@ -53,9 +71,9 @@ async function metaSet(key, value) {
   await run(["meta"], "readwrite", (t) => { t.objectStore("meta").put({ key, value }); });
 }
 
-async function deriveKey(pin, saltB64) {
+async function deriveKey(pin, saltB64, iterations) {
   const base = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({ name: "PBKDF2", salt: unb64(saltB64), iterations: ITERATIONS, hash: "SHA-256" },
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt: unb64(saltB64), iterations: iterations || ITERATIONS, hash: "SHA-256" },
     base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 
@@ -72,6 +90,9 @@ async function open(key, box) {
 const VERIFIER = { app: "sangodiag", check: "pin-ok" };
 
 let KEY = null;
+let pinLength = 0;
+/** True when the PIN in use is shorter than today's minimum (set up before v0.3). */
+export const pinIsShort = () => KEY !== null && pinLength > 0 && pinLength < MIN_PIN;
 const cache = new Map(); // kind -> Map(id -> object)
 const bucket = (kind) => { if (!cache.has(kind)) cache.set(kind, new Map()); return cache.get(kind); };
 
@@ -88,18 +109,35 @@ export async function createVault(pin) {
   await metaSet("salt", salt);
   await metaSet("verifier", await seal(key, VERIFIER));
   KEY = key;
+  pinLength = String(pin).length;
   cache.clear();
+}
+
+/** Milliseconds the phone still waits before accepting another PIN (0 = ready). */
+export async function waitMs() {
+  const l = await metaGet("lockout");
+  return l && l.until ? Math.max(0, l.until - Date.now()) : 0;
+}
+
+async function failedTry() {
+  const l = (await metaGet("lockout")) || { fails: 0, until: 0 };
+  l.fails += 1;
+  l.until = l.fails >= FREE_TRIES ? Date.now() + Math.min(MAX_WAIT_MS, 30000 * Math.pow(2, l.fails - FREE_TRIES)) : 0;
+  await metaSet("lockout", l);
 }
 
 export async function unlock(pin) {
   const salt = await metaGet("salt");
   const verifier = await metaGet("verifier");
   if (!salt || !verifier) return false;
+  if ((await waitMs()) > 0) return false;
   const key = await deriveKey(pin, salt);
   try {
     const v = await open(key, verifier);
-    if (v.check !== VERIFIER.check) return false;
-  } catch (e) { return false; }
+    if (v.check !== VERIFIER.check) { await failedTry(); return false; }
+  } catch (e) { await failedTry(); return false; }
+  await metaSet("lockout", { fails: 0, until: 0 });
+  pinLength = String(pin).length;
   const rows = await run(["records"], "readonly", (t) => t.objectStore("records").getAll());
   cache.clear();
   for (const r of rows) {
@@ -146,6 +184,7 @@ export async function changePin(oldPin, newPin) {
     t.objectStore("meta").put({ key: "verifier", value: verifier });
   });
   KEY = key;
+  pinLength = String(newPin).length;
   return true;
 }
 
@@ -159,27 +198,67 @@ export async function eraseAll() {
   });
 }
 
-/** A backup file holds the encrypted records exactly as stored: it opens only with the PIN in use when it was made. */
-export async function backup(info) {
+/**
+ * Backup file (version 2): every record, decrypted in memory, then sealed as one block
+ * with a key made from a separate passphrase (PBKDF2-SHA256, 600 000 rounds, AES-GCM 256).
+ * The PIN is not in the file, so a copied backup cannot be opened by trying PINs.
+ */
+export async function backup(info, passphrase) {
   need();
-  const rows = await run(["records"], "readonly", (t) => t.objectStore("records").getAll());
-  return { format: "sangodiag-backup", version: 1, created: new Date().toISOString(), info: info || {},
-    salt: await metaGet("salt"), verifier: await metaGet("verifier"), records: rows };
+  if (!passphrase || String(passphrase).length < MIN_PASSPHRASE) throw new Error("passphrase too short");
+  const records = [];
+  cache.forEach((m, kind) => m.forEach((obj, id) => records.push({ kind, id, obj })));
+  const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const key = await deriveKey(passphrase, salt, BACKUP_ITERATIONS);
+  const box = await seal(key, { app: "sangodiag", records });
+  return { format: "sangodiag-backup", version: 2, created: new Date().toISOString(), info: info || {},
+    kdf: { name: "PBKDF2-SHA256", iterations: BACKUP_ITERATIONS, salt }, count: records.length, iv: box.iv, ct: box.ct };
 }
 
-/** Check a backup's PIN, then replace this phone's data with it. */
-export async function restore(file, pin) {
-  if (!file || file.format !== "sangodiag-backup" || !Array.isArray(file.records)) throw new Error("not a SangoDiag backup");
-  const key = await deriveKey(pin, file.salt);
-  try { await open(key, file.verifier); } catch (e) { return false; }
-  await run(["records", "meta"], "readwrite", (t) => {
-    const s = t.objectStore("records");
-    s.clear();
-    for (const r of file.records) s.put(r);
-    t.objectStore("meta").put({ key: "salt", value: file.salt });
-    t.objectStore("meta").put({ key: "verifier", value: file.verifier });
-  });
-  return unlock(pin);
+/** What a backup file needs to open: "passphrase" (version 2) or "pin" (version 1, before v0.3). */
+export function backupNeeds(file) {
+  if (!file || file.format !== "sangodiag-backup") return null;
+  return file.version === 2 ? "passphrase" : Array.isArray(file.records) ? "pin" : null;
+}
+
+/**
+ * Replace this phone's data with a backup.
+ *   version 2: secret = the backup passphrase. The records are sealed again with this
+ *              phone's PIN: the current one if unlocked, otherwise newPin (6+ digits).
+ *   version 1: secret = the PIN in use when the backup was saved (older files).
+ * Returns false when the secret does not open the file.
+ */
+export async function restore(file, secret, newPin) {
+  const needs = backupNeeds(file);
+  if (!needs) throw new Error("not a SangoDiag backup");
+  if (needs === "pin") {
+    const key = await deriveKey(secret, file.salt);
+    try { await open(key, file.verifier); } catch (e) { return false; }
+    await run(["records", "meta"], "readwrite", (t) => {
+      const s = t.objectStore("records");
+      s.clear();
+      for (const r of file.records) s.put(r);
+      t.objectStore("meta").put({ key: "salt", value: file.salt });
+      t.objectStore("meta").put({ key: "verifier", value: file.verifier });
+    });
+    return unlock(secret);
+  }
+  let data;
+  try {
+    const key = await deriveKey(secret, file.kdf.salt, file.kdf.iterations || BACKUP_ITERATIONS);
+    data = await open(key, file);
+  } catch (e) { return false; }
+  if (!data || data.app !== "sangodiag" || !Array.isArray(data.records)) return false;
+  if (!KEY) {
+    if (!newPin || !new RegExp("^\\d{" + MIN_PIN + ",8}$").test(newPin)) throw new Error("new PIN needed");
+    await run(["records", "meta"], "readwrite", (t) => { t.objectStore("records").clear(); t.objectStore("meta").delete("verifier"); });
+    await createVault(newPin);
+  } else {
+    await run(["records"], "readwrite", (t) => { t.objectStore("records").clear(); });
+    cache.clear();
+  }
+  for (const r of data.records) await put(r.kind, r.obj);
+  return true;
 }
 
 /** Ask the browser not to clear SangoDiag's data when the phone is low on space. */

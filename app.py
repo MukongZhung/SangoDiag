@@ -36,6 +36,7 @@ ACTION_STYLE = {
     "TREAT_PER_PROTOCOL": ("#1E9E83", "Treat per protocol"),
     "DO_RDT": ("#C98A12", "Test first"),
     "SEND_LAB": ("#5B3A8E", "Needs the lab"),
+    "CONTINUE_TREATMENT": ("#2C8C99", "On treatment"),
     "OTHER_CAUSE": ("#3F8FD8", "Look elsewhere"),
     "STANDARD_CARE": ("#6B6478", "No malaria signal"),
 }

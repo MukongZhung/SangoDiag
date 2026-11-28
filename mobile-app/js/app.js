@@ -1,7 +1,8 @@
 // SangoDiag field app: one short screen in, one clear next step out.
 // Screens: lock, setup, patients (home), patient form, patient page, visit, result, settings.
 import { SYMPTOMS, DANGER_SIGNS, TEST_RESULTS, extractEvidence, triage, describeIntake } from "./triage.js";
-import { LANGS, pack, ui, renderReason, renderStep } from "./i18n.js";
+import { LANGS, pack, ui, renderReason, renderStep, renderPrioReason } from "./i18n.js";
+import { doorPriority, classify, finalPriority } from "./severity.js";
 import { DEMO_CASES } from "./register.js";
 import * as store from "./store.js";
 import * as rec from "./records.js";
@@ -12,8 +13,9 @@ const flat = (a) => a.reduce((out, k) => out.concat(Array.isArray(k) ? flat(k) :
 function fill(el, ...kids) { while (el.firstChild) el.removeChild(el.firstChild); for (const k of flat(kids)) el.append(k); }
 const readText = (file) => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(r.error); r.readAsText(file); });
 
-export const VERSION = "0.2.3";
+export const VERSION = "0.3.0";
 const AUTO_LOCK_MS = 5 * 60 * 1000;
+const PIN_RE = new RegExp("^\\d{" + store.MIN_PIN + ",8}$");
 const DAY = 24 * 3600 * 1000;
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -75,11 +77,27 @@ const backBtn = (label = t("back")) => h("button", { type: "button", class: "bac
 SCREENS.lock = () => {
   const err = h("p", { class: "form-error", role: "alert" });
   const pin = h("input", { type: "password", inputmode: "numeric", autocomplete: "current-password", maxlength: "8", pattern: "[0-9]*", "aria-label": t("unlock_title"), class: "pin" });
+  let timer = null;
+  async function showWait() {
+    const ms = await store.waitMs();
+    clearInterval(timer);
+    if (ms <= 0) { pin.disabled = false; return false; }
+    pin.disabled = true;
+    const tick = async () => {
+      const left = await store.waitMs();
+      if (left <= 0 || state.screen !== "lock") { clearInterval(timer); pin.disabled = false; err.textContent = ""; pin.focus(); return; }
+      const sec = Math.ceil(left / 1000);
+      err.textContent = t("pin_wait", `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`);
+    };
+    tick(); timer = setInterval(tick, 1000);
+    return true;
+  }
   const form = h("form", { class: "lock", onsubmit: async (e) => {
     e.preventDefault();
     err.textContent = "";
-    if (await store.unlock(pin.value)) { pin.value = ""; afterUnlock(); }
-    else { err.textContent = t("wrong_pin"); pin.value = ""; pin.focus(); }
+    if (await showWait()) return;
+    if (await store.unlock(pin.value)) { pin.value = ""; clearInterval(timer); afterUnlock(); }
+    else { pin.value = ""; if (!(await showWait())) { err.textContent = t("wrong_pin"); pin.focus(); } }
   } },
   h("h1", {}, t("unlock_title")), pin, err,
   h("button", { class: "primary", type: "submit" }, t("unlock")),
@@ -87,6 +105,7 @@ SCREENS.lock = () => {
     if (confirm(t("forgot_confirm"))) { await store.eraseAll(); go("setup", null, { push: false }); }
   } }, t("forgot_pin")));
   setTimeout(() => pin.focus(), 50);
+  showWait();
   return form;
 };
 
@@ -129,7 +148,7 @@ SCREENS.setup = () => {
 
   async function create(demo) {
     err.textContent = "";
-    if (!/^\d{4,8}$/.test(pin1.value)) { err.textContent = t("pin_short"); pin1.focus(); return; }
+    if (!PIN_RE.test(pin1.value)) { err.textContent = t("pin_short"); pin1.focus(); return; }
     if (pin1.value !== pin2.value) { err.textContent = t("pin_mismatch"); pin2.focus(); return; }
     if (!demo && !post.value.trim()) { err.textContent = t("post_name"); post.focus(); return; }
     await store.createVault(pin1.value);
@@ -159,6 +178,7 @@ SCREENS.setup = () => {
 
 function afterUnlock() {
   store.askPersistent().then((ok) => { state.persistent = ok; });
+  rec.clearOldWaiting().catch(() => {});
   touch();
   state.stack = [];
   go("home", null, { push: false });
@@ -204,15 +224,37 @@ SCREENS.home = () => {
   const s = rec.summary(month.getTime());
   return h("div", {},
     rec.hasDemo() ? h("p", { class: "banner" }, t("demo_banner")) : null,
+    store.pinIsShort() ? h("p", { class: "banner warn" }, t("pin_short_banner")) : null,
     h("div", { class: "post" }, h("strong", {}, post.name || ""), post.district ? h("span", {}, post.district) : null),
     h("div", { class: "stats" },
       h("span", {}, h("b", {}, t("this_month")), " ", t("visits_n", s.visits)),
       s.tested ? h("span", {}, t("positive_n", s.positive, s.tested)) : null,
       s.byAction.REFER_URGENT ? h("span", {}, t("referred_n", s.byAction.REFER_URGENT)) : null),
+    waitingBlock(),
     h("button", { type: "button", class: "primary", onclick: () => go("patientForm", null) }, `+ ${t("new_patient_btn")}`),
     h("div", { class: "searchbox" }, search),
     list);
 };
+
+function waitingBlock() {
+  const list = rec.waitingToday();
+  if (!list.length) return null;
+  const X = x();
+  return h("section", { class: "waiting", "aria-label": t("waiting_h", list.length) },
+    h("h2", {}, t("waiting_h", list.length)),
+    h("p", { class: "hint" }, t("waiting_rule")),
+    h("ol", { class: "wlist" }, ...list.map((w) => {
+      const p = rec.patient(w.patientId);
+      const reasons = (w.reasons || []).map((c) => renderPrioReason(state.lang, c));
+      return h("li", { "data-level": w.level },
+        h("button", { type: "button", class: "wmain", onclick: () => { go("patient", p.id); go("visit", { patientId: p.id, preset: w.intake }); } },
+          h("span", { class: "prio-chip", "data-level": w.level }, X.priorityShort[w.level]),
+          h("span", { class: "pname" }, p.name),
+          h("span", { class: "psub" }, [t("arrived", hm(w.arrivedAt)), ageText(p)].concat(reasons).filter(Boolean).join(" · "))),
+        h("button", { type: "button", class: "wremove", "aria-label": t("remove_waiting_label", p.name),
+          onclick: async () => { await rec.dequeue(p.id); go("home", null, { push: false }); } }, t("remove_waiting")));
+    })));
+}
 
 /* ---------- patient form ---------- */
 SCREENS.patientForm = (id) => {
@@ -269,6 +311,7 @@ SCREENS.patient = (id) => {
       h("p", { class: "hint" }, [p.id, p.phone, p.familyHistory ? t("family_history") : null].filter(Boolean).join(", ")),
       h("button", { type: "button", class: "link", onclick: () => go("patientForm", id) }, t("edit"))),
     h("button", { type: "button", class: "primary", onclick: () => go("visit", { patientId: id }) }, t("new_visit_for")),
+    h("button", { type: "button", class: "secondary wide", onclick: () => go("door", { patientId: id }) }, t("door_btn")),
     h("h2", { class: "spaced" }, t("visits_h")),
     visits.length ? h("ol", { class: "vlist" }, ...visits.map((v) => {
       const m = recs.get(v.id);
@@ -286,10 +329,61 @@ SCREENS.patient = (id) => {
 };
 
 /* ---------- visit (intake) ---------- */
-function chip(key, label, set) {
+function chip(key, label, set, onChange) {
   return h("button", { type: "button", class: "chip", "data-key": key, "aria-pressed": String(set.has(key)),
-    onclick: (e) => { set.has(key) ? set.delete(key) : set.add(key); e.currentTarget.setAttribute("aria-pressed", String(set.has(key))); } }, label);
+    onclick: (e) => { set.has(key) ? set.delete(key) : set.add(key); e.currentTarget.setAttribute("aria-pressed", String(set.has(key))); if (onChange) onChange(); } }, label);
 }
+
+/* ---------- waiting-room colour (danger signs first) ---------- */
+const hm = (ms) => new Date(ms).toLocaleTimeString(state.lang, { hour: "2-digit", minute: "2-digit" });
+
+/** Live banner: the colour from what the nurse can see, before any decision. */
+function prioBanner(door) {
+  const X = x();
+  const msg = door.level === "red" ? (door.emergency ? t("emergency_now") : t("danger_refer")) : null;
+  const reasons = door.reasons.map((c) => renderPrioReason(state.lang, c));
+  return h("div", { class: "prio", "data-level": door.level, role: "status", "aria-live": "polite" },
+    h("p", { class: "prio-level" }, X.priority[door.level]),
+    msg ? h("p", { class: "prio-msg" }, msg) : null,
+    reasons.length ? h("ul", {}, ...reasons.map((r) => h("li", {}, r))) : h("p", { class: "prio-none" }, t("no_danger")));
+}
+
+SCREENS.door = ({ patientId }) => {
+  const p = rec.patient(patientId);
+  const waiting = rec.waitingToday().find((w) => w.patientId === patientId);
+  const pre = (waiting && waiting.intake) || {};
+  const dan = new Set(pre.danger_signs || []);
+  const flags = new Set(pre.pregnant ? ["pregnant"] : []);
+  const age = rec.ageNow(p);
+  const canBePregnant = p.sex === "F" && age !== null && age >= 12 && age <= 50;
+  const temp = h("input", { type: "text", inputmode: "decimal", maxlength: "5", autocomplete: "off", placeholder: state.lang === "fr" ? "38,5" : "38.5", value: nn(pre.temperature_c, "") });
+  const slot = h("div", {});
+  const read = () => {
+    const tv = num(temp.value);
+    return { temperature_c: tv !== null && tv >= 30 && tv <= 45 ? tv : null, pregnant: flags.has("pregnant"), danger_signs: DANGER_SIGNS.filter((d) => dan.has(d)) };
+  };
+  const door = () => { const i = read(); return doorPriority(age, i.temperature_c, i.danger_signs, i.pregnant); };
+  const redraw = () => fill(slot, prioBanner(door()));
+  temp.addEventListener("input", redraw);
+  redraw();
+  return h("form", { novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    await rec.enqueue(p.id, door(), read());
+    go("home", null, { push: false });
+  } },
+  backBtn(p.name),
+  h("h1", {}, t("door_title")),
+  h("div", { class: "who-line" }, h("strong", {}, p.name), h("span", {}, patientSub(p))),
+  h("p", { class: "hint" }, t("door_hint")),
+  // The colour sits above the signs, so it changes where the nurse is looking.
+  h("div", { class: "prio-sticky" }, slot),
+  h("section", { class: "block danger-block" }, h("h2", {}, t("danger_h")),
+    h("div", { class: "chips" }, ...DANGER_SIGNS.map((d) => chip(d, x().danger[d], dan, redraw)))),
+  h("section", { class: "block vitals" }, field(t("temp"), temp)),
+  canBePregnant ? h("section", { class: "block" }, h("div", { class: "chips" }, chip("pregnant", t("pregnant"), flags, redraw))) : null,
+  h("button", { type: "button", class: "secondary wide", onclick: () => go("visit", { patientId: p.id, preset: read() }, { push: false }) }, t("check_now")),
+  h("div", { class: "dock" }, h("button", { class: "primary", type: "submit" }, t("add_waiting"))));
+};
 
 SCREENS.visit = ({ patientId, preset }) => {
   const p = rec.patient(patientId);
@@ -307,6 +401,14 @@ SCREENS.visit = ({ patientId, preset }) => {
   const tests = h("div", { class: "tests", role: "radiogroup" }, ...TEST_RESULTS.map((r) => h("button", { type: "button", role: "radio", "aria-checked": String(test === r), "data-key": r,
     onclick: () => { test = r; tests.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.key === r))); } }, x().tests[r])));
 
+  const openedAt = Date.now();   // for the usability test: time from opening the form to the next step
+  const prioSlot = h("div", {});
+  const redraw = () => {
+    const tv = num(temp.value);
+    fill(prioSlot, prioBanner(doorPriority(age, tv !== null && tv >= 30 && tv <= 45 ? tv : null, DANGER_SIGNS.filter((d) => dan.has(d)), flags.has("pregnant"))));
+  };
+  temp.addEventListener("input", redraw);
+  redraw();
   return h("form", { novalidate: true, onsubmit: async (e) => {
     e.preventDefault();
     const tv = num(temp.value);
@@ -324,31 +426,38 @@ SCREENS.visit = ({ patientId, preset }) => {
       symptoms: SYMPTOMS.filter((s) => sym.has(s)), danger_signs: DANGER_SIGNS.filter((d) => dan.has(d)),
       recent_travel: flags.has("travel"), household_cases: flags.has("household"), test_result: test, notes: notes.value.trim(),
     };
-    await decide(p, intake);
+    await decide(p, intake, openedAt);
   } },
   backBtn(p.name),
   h("div", { class: "who-line" }, h("strong", {}, p.name), h("span", {}, patientSub(p))),
+  // Danger signs first: any one of them decides the visit, so the nurse sees them before scrolling.
+  h("div", { class: "prio-sticky" }, prioSlot),
+  h("section", { class: "block danger-block" }, h("h2", {}, t("danger_h")), h("p", { class: "hint" }, t("danger_hint")),
+    h("div", { class: "chips" }, ...DANGER_SIGNS.map((d) => chip(d, x().danger[d], dan, redraw)))),
   h("section", { class: "block vitals" }, field(t("temp"), temp), field(t("fever_days"), days)),
   h("section", { class: "block" }, h("div", { class: "chips" },
-    canBePregnant ? chip("pregnant", t("pregnant"), flags) : null, chip("travel", t("travel"), flags), chip("household", t("household"), flags))),
+    canBePregnant ? chip("pregnant", t("pregnant"), flags, redraw) : null, chip("travel", t("travel"), flags), chip("household", t("household"), flags))),
   h("section", { class: "block" }, h("h2", {}, t("symptoms_h")), h("div", { class: "chips" }, ...SYMPTOMS.map((s) => chip(s, x().symptoms[s], sym)))),
-  h("section", { class: "block danger-block" }, h("h2", {}, t("danger_h")), h("p", { class: "hint" }, t("danger_hint")),
-    h("div", { class: "chips" }, ...DANGER_SIGNS.map((d) => chip(d, x().danger[d], dan)))),
   h("section", { class: "block" }, h("h2", {}, t("test_h")), tests),
   h("section", { class: "block" }, field(t("notes"), notes), err),
   h("div", { class: "dock" }, h("button", { class: "primary", type: "submit" }, t("check"))));
 };
 
-async function decide(p, intake) {
+async function decide(p, intake, openedAt) {
   const now = Date.now();
   const memories = rec.recall(p.id);
   const ev = extractEvidence(rec.evidenceRows(p), memories, null, p.id, now);
   const result = triage(intake, ev);
+  const door = doorPriority(intake.age_years, intake.temperature_c, intake.danger_signs, intake.pregnant);
+  result.severity = classify(intake, result);
+  result.priority = finalPriority(door, result.severity);
+  result.durationMs = openedAt ? now - openedAt : null;
   const today = rec.localDate(now);
   const zone = ev.endemic_zone ? `${ev.village} ${ev.endemic_zone} zone` : "zone unknown";
   const visit = await rec.saveVisit({ patientId: p.id, intake, result, evidence: ev,
     observation: `Visit ${today}: ${describeIntake(intake)}.`,
     recommendation: `Visit ${today}: SangoDiag advised '${pack("en").actions[result.action]}' (malaria score ${result.score}/100, ${result.level}; ${zone}; test: ${intake.test_result}).` });
+  await rec.dequeue(p.id);   // seen: leaves the waiting room
   // the result replaces the visit form in history
   go("result", { patientId: p.id, intake, ev, result, memories, visitId: visit.id }, { push: false });
   if (state.server) {
@@ -371,6 +480,7 @@ SCREENS.result = ({ patientId, result, memories }) => {
       ...memories.map((m) => h("div", { class: "rec" }, m.content, h("small", {}, `${fmtDateTime(m.timestamp)}, ${state.lang === "fr" ? "confiance" : "trust"} ${m.confidence.toFixed(2)}`)))));
   }
   const current = lastRec ? rec.recall(patientId, 1000).find((m) => m.id === lastRec.id) : null;
+  let feedbackBlock = null;   // shown after "What to do now": the next step comes first
   if (current && !current.feedback) {
     const done = h("p", { class: "feedback-done", hidden: true });
     const box = h("div", { class: "feedback" },
@@ -380,7 +490,7 @@ SCREENS.result = ({ patientId, result, memories }) => {
       const m = await rec.feedback(current.id, kind);
       box.hidden = true; done.textContent = t("feedback_done", m.confidence.toFixed(2)); done.hidden = false;
     }
-    memBlock.append(h("p", { class: "hint", style: "margin:10px 0 0" }, t("feedback_q")), box, done);
+    feedbackBlock = h("div", { class: "section feedback-section" }, h("h2", {}, t("feedback_q")), h("p", { class: "hint" }, t("feedback_hint")), box, done);
   }
   const reasons = result.reasons.map((r) => h("li", {},
     h("span", { class: r.isKey ? "key" : "" }, renderReason(state.lang, r)),
@@ -393,19 +503,22 @@ SCREENS.result = ({ patientId, result, memories }) => {
     h("div", { class: "slab reveal", "data-action": result.action },
       h("p", { class: "who" }, `${p.name}, ${patientSub(p)}`),
       h("p", { class: "step" }, X.actions[result.action]),
+      result.severity ? h("p", { class: "sev" }, h("span", { class: "prio-chip", "data-level": result.priority }, X.priorityShort[result.priority]), " ", X.severity[result.severity]) : null,
       h("p", { class: "engine" }, t("engine_local"))),
     h("div", { class: "score" },
       h("p", { class: "score-label" }, t("score")),
       h("div", { class: "score-head" },
         h("span", { class: "score-num" }, String(result.score)),
         h("span", { class: "score-of" }, `${t("out_of")}, ${X.level[result.level]}`),
-        h("span", { class: "score-conf" }, `${t("confidence")}: ${X.conf[result.confidence]}`)),
+        h("span", { class: "score-conf" }, `${t("confidence")}${state.lang === "fr" ? " :" : ":"} ${X.conf[result.confidence]}`)),
       h("div", { class: "meter", role: "img", "aria-label": `${t("score")} ${result.score}/100` }, h("i", { style: `width:${result.score}%` })),
+      h("p", { class: "hint score-note" }, t("score_note")),
       result.abstain ? h("p", { class: "weak" }, t("weak")) : null),
     memBlock,
     h("div", { class: "section" }, h("h2", {}, t("todo")), h("ol", { class: "todo" }, ...result.next_steps.map((s) => h("li", {}, renderStep(state.lang, s))))),
+    feedbackBlock,
     h("div", { class: "section" }, h("h2", {}, t("why")), h("ul", { class: "why" }, ...reasons)),
-    h("div", { class: "section" }, h("h2", {}, t("differential")), h("ul", { class: "diff" }, ...diff)),
+    h("div", { class: "section" }, h("h2", {}, t("differential")), h("p", { class: "hint" }, t("differential_note")), h("ul", { class: "diff" }, ...diff)),
     h("div", { class: "section", id: "server-result", hidden: true }),
     h("p", { class: "disclaimer" }, t("disclaimer")),
     h("div", { class: "dock" }, h("button", { type: "button", class: "primary", onclick: () => history.back() }, t("done"))));
@@ -458,19 +571,84 @@ function download(name, text, type) {
 function restoreControl(onDone) {
   const msg = h("p", { class: "hint", role: "status" });
   const fileI = h("input", { type: "file", accept: ".json,application/json" });
-  const pinI = h("input", { type: "password", inputmode: "numeric", maxlength: "8", class: "pin" });
-  return h("div", { class: "restore" }, fileI, field(t("restore_pin"), pinI),
+  const secretI = h("input", { type: "password", autocomplete: "off", class: "secret" });
+  const newPinI = h("input", { type: "password", inputmode: "numeric", maxlength: "8", autocomplete: "new-password", class: "pin" });
+  const secretF = field(t("restore_secret"), secretI, t("restore_secret_hint"));
+  // Only a version 2 backup restored before any PIN exists (setup screen) needs a new PIN for this phone.
+  const newPinF = field(t("restore_new_pin"), newPinI);
+  newPinF.hidden = true;
+  let data = null;
+  fileI.addEventListener("change", async () => {
+    msg.textContent = ""; data = null; newPinF.hidden = true;
+    const f = fileI.files && fileI.files[0];
+    if (!f) return;
+    try { data = JSON.parse(await readText(f)); } catch (e) { data = null; }
+    const needs = store.backupNeeds(data);
+    if (!needs) { msg.textContent = t("not_backup"); data = null; return; }
+    secretI.setAttribute("inputmode", needs === "pin" ? "numeric" : "text");
+    newPinF.hidden = !(needs === "passphrase" && !store.isUnlocked());
+    msg.textContent = needs === "pin" ? t("restore_old_format") : t("restore_new_format", data.count || 0);
+  });
+  return h("div", { class: "restore" }, fileI, secretF, newPinF,
     h("button", { type: "button", class: "secondary", onclick: async () => {
-      const f = fileI.files && fileI.files[0];
-      if (!f) return;
-      let data;
-      try { data = JSON.parse(await readText(f)); } catch (e) { msg.textContent = t("not_backup"); return; }
-      if (!data || data.format !== "sangodiag-backup") { msg.textContent = t("not_backup"); return; }
+      if (!data) { msg.textContent = t("not_backup"); return; }
+      if (!newPinF.hidden && !PIN_RE.test(newPinI.value)) { msg.textContent = t("pin_short"); newPinI.focus(); return; }
       if (!confirm(t("restore_confirm"))) return;
-      const ok = await store.restore(data, pinI.value);
-      pinI.value = "";
+      msg.textContent = t("working");
+      let ok = false;
+      try { ok = await store.restore(data, secretI.value, newPinI.value); } catch (e) { ok = false; }
+      secretI.value = ""; newPinI.value = "";
       if (ok) { msg.textContent = t("restored"); onDone(); } else msg.textContent = t("restore_failed");
     } }, t("restore")), msg);
+}
+
+/** Median time from opening a visit to its next step, this month (for the usability test). */
+function usabilityLine() {
+  const from = monthRange(0)[0];
+  const secs = rec.allVisits().filter((v) => v.at >= from && v.durationMs).map((v) => v.durationMs / 1000).sort((a, b) => a - b);
+  if (!secs.length) return null;
+  const mid = Math.floor(secs.length / 2);
+  const median = secs.length % 2 ? secs[mid] : (secs[mid - 1] + secs[mid]) / 2;
+  return h("p", { class: "hint" }, t("usability_line", Math.round(median), secs.length));
+}
+
+function monthRange(back) {
+  const from = new Date(); from.setDate(1); from.setHours(0, 0, 0, 0); from.setMonth(from.getMonth() - back);
+  const to = new Date(from.getTime()); to.setMonth(to.getMonth() + 1);
+  return [from.getTime(), to.getTime()];
+}
+
+function districtExport(slug) {
+  const sel = h("select", { "aria-label": t("district_month") },
+    h("option", { value: "0" }, t("month_this")), h("option", { value: "1" }, t("month_last")));
+  return h("div", { class: "district-box" },
+    h("h3", {}, t("district_h")), h("p", { class: "hint" }, t("district_hint")),
+    field(t("district_month"), sel),
+    h("button", { type: "button", class: "secondary", onclick: () => {
+      const r = monthRange(Number(sel.value));
+      const month = rec.monthLabel(r[0]);
+      download(`sangodiag-${slug}-district-${month}.csv`, "\uFEFF" + rec.districtSummaryCsv(r[0], r[1], x().summary), "text/csv");
+    } }, t("district_export")));
+}
+
+function backupControl(post) {
+  const msg = h("p", { class: "hint", role: "status" });
+  const p1 = h("input", { type: "password", autocomplete: "new-password", class: "secret" });
+  const p2 = h("input", { type: "password", autocomplete: "new-password", class: "secret" });
+  const stamp = new Date().toISOString().slice(0, 10);
+  const slug = (post.name || "sangodiag").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return h("details", { class: "restore-box", id: "backup-box" }, h("summary", {}, t("backup")),
+    h("p", { class: "hint" }, t("backup_hint")),
+    field(t("backup_pass"), p1, t("backup_pass_hint")), field(t("backup_pass_again"), p2),
+    h("button", { type: "button", class: "secondary", onclick: async () => {
+      if (p1.value.length < store.MIN_PASSPHRASE) { msg.textContent = t("backup_pass_short"); p1.focus(); return; }
+      if (p1.value !== p2.value) { msg.textContent = t("backup_pass_mismatch"); p2.focus(); return; }
+      msg.textContent = t("working");
+      const file = await store.backup({ post: post.name, app: VERSION }, p1.value);
+      p1.value = p2.value = "";
+      download(`sangodiag-backup-${slug}-${stamp}.json`, JSON.stringify(file), "application/json");
+      msg.textContent = t("backup_done");
+    } }, t("backup_save")), msg);
 }
 
 SCREENS.settings = () => {
@@ -511,11 +689,13 @@ SCREENS.settings = () => {
 
     h("h2", { class: "spaced" }, t("export_h")),
     h("p", { class: "hint" }, t("export_hint")),
+    districtExport(slug),
+    usabilityLine(),
     h("div", { class: "stack" },
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-${stamp.slice(0, 7)}.csv`, "﻿" + rec.visitsCsv(month.getTime()), "text/csv") }, t("export_month")),
       h("button", { type: "button", class: "secondary", onclick: () => download(`sangodiag-${slug}-all-${stamp}.csv`, "﻿" + rec.visitsCsv(0), "text/csv") }, t("export_all")),
-      h("button", { type: "button", class: "secondary", onclick: async () => download(`sangodiag-backup-${slug}-${stamp}.json`, JSON.stringify(await store.backup({ post: post.name, app: VERSION })), "application/json") }, t("backup"))),
-    h("p", { class: "hint" }, t("backup_hint")),
+    ),
+    backupControl(post),
     h("details", { class: "restore-box" }, h("summary", {}, t("restore")), restoreControl(() => afterUnlock())),
     h("p", { class: "hint" }, state.persistent ? t("storage_ok") : t("storage_warn")),
 
@@ -538,7 +718,7 @@ SCREENS.settings = () => {
     h("details", { class: "restore-box" }, h("summary", {}, t("change_pin")),
       field(t("old_pin"), oldPin), field(t("new_pin"), newPin),
       h("button", { type: "button", class: "secondary", onclick: async () => {
-        if (!/^\d{4,8}$/.test(newPin.value)) { alert(t("pin_short")); return; }
+        if (!PIN_RE.test(newPin.value)) { alert(t("pin_short")); return; }
         const ok = await store.changePin(oldPin.value, newPin.value);
         oldPin.value = newPin.value = "";
         alert(ok ? t("pin_changed") : t("wrong_pin"));

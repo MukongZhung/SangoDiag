@@ -266,7 +266,8 @@ def _reporter_system(tr: TriageResult) -> str:
         "queries (use only ids that exist), [MEM] for the patient's history, [NURSE] for what the nurse observed, "
         "[IMG] for the image model.\n"
         "Never give doses or quantities (no mg, no number of tablets): say 'per the national protocol chart'.\n"
-        "Do not suggest any antimalarial unless the step is TREAT_PER_PROTOCOL.\n"
+        "Do not suggest any antimalarial unless the step is TREAT_PER_PROTOCOL. For CONTINUE_TREATMENT, say to finish "
+        "the course already started; never suggest a new or second course.\n"
         "If there is a danger sign, say clearly that the patient must be referred.\n"
         "Format exactly:\n**Assessment**\n1-2 sentences.\n\n**Why**\n- 3 to 5 bullets, each ending with its citation\n\n"
         "**What to do now**\n1. numbered steps\n\n**Watch for**\n- 1 or 2 bullets\n"
@@ -336,7 +337,7 @@ def critique_report(text: str, tr: TriageResult, query_ids: List[str], danger: b
     if danger and "refer" not in text.lower():
         issues.append("There is a danger sign: say clearly that the patient must be referred.")
     keywords = {"DO_RDT": "rdt", "SEND_LAB": "microscop", "REFER_URGENT": "refer", "TREAT_PER_PROTOCOL": "protocol",
-                "OTHER_CAUSE": "cause", "STANDARD_CARE": ""}
+                "OTHER_CAUSE": "cause", "STANDARD_CARE": "", "CONTINUE_TREATMENT": "day 3"}
     kw = keywords.get(tr.action, "")
     if kw and kw not in text.lower():
         issues.append(f"State the decided next step ({tr.action_label}) explicitly.")

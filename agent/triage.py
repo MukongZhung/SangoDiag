@@ -15,8 +15,15 @@ Protocol rules encoded here (demo protocol, not clinically validated):
   - Test before treat: treatment is only recommended after a positive RDT or
     microscopy result (WHO: confirm every suspected case with a parasite test).
   - Any danger sign means urgent referral, whatever the test says.
-  - Fever within 28 days of a treated malaria episode (from H-MEM) means
-    possible treatment failure: send for microscopy / clinician review.
+  - Fever, or a positive test, after a treated malaria episode (from H-MEM):
+      * days 0 to 2 after treatment started: usually not a failure yet. Fever in
+        the first days of an ACT course is common and an RDT stays positive for
+        weeks, so continue the course, check every dose was taken, review on
+        day 3 (WHO counts treatment failure from day 3 onward, or earlier only
+        with danger signs, which are referred first anyway).
+      * days 3 to 28: possible treatment failure: send for microscopy /
+        clinician review. Never re-treat on an RDT alone, because HRP2 RDTs
+        stay positive after a cure.
   - The smear image model is a proxy (trained on Brazilian P. vivax smears). It
     can raise suspicion and ask for confirmation; it never confirms on its own.
   - SangoDiag does not compute drug doses. It points to the national protocol.
@@ -70,6 +77,7 @@ ACTIONS = {
     "TREAT_PER_PROTOCOL": "Treat per national protocol",
     "DO_RDT": "Do a malaria RDT now",
     "SEND_LAB": "Send for microscopy / clinician review",
+    "CONTINUE_TREATMENT": "Continue treatment: review on day 3",
     "OTHER_CAUSE": "Malaria unlikely: look for another cause",
     "STANDARD_CARE": "No malaria signal: standard assessment",
 }
@@ -308,11 +316,20 @@ def triage(intake: Intake, ev: Evidence) -> TriageResult:
         steps = [f"Danger sign(s): {', '.join(danger)}. Arrange urgent transfer to the referral hospital.",
                  "Give pre-referral treatment only as your national protocol allows, and note the time given.",
                  "If an RDT is quick to do, do it, but do not delay the transfer for it."]
-    elif fever and ev.recent_treatment_days is not None:
-        action = "SEND_LAB"
+    elif ev.recent_treatment_days is not None and (fever or positive):
         when = "earlier today" if ev.recent_treatment_days == 0 else f"{ev.recent_treatment_days} day(s) ago"
-        steps = [f"Malaria was treated {when} and the fever is back: possible treatment failure.",
-                 "Send a blood smear for microscopy and ask a clinician to review before treating again."]
+        if ev.recent_treatment_days <= 2:
+            action = "CONTINUE_TREATMENT"
+            steps = [f"Malaria treatment started {when}: fever in the first 2 to 3 days of treatment is common.",
+                     "Check that every dose was taken and none was vomited, and finish the full course.",
+                     "Paracetamol for fever, oral fluids. Come back on day 3, or at once if a danger sign appears.",
+                     "Do not repeat the RDT now: it can stay positive for weeks after treatment."]
+        else:
+            action = "SEND_LAB"
+            back = "the fever is back" if fever else "the RDT is still positive"
+            steps = [f"Malaria was treated {when} and {back}: possible treatment failure.",
+                     "Send a blood smear for microscopy and ask a clinician to review before treating again "
+                     "(an RDT can stay positive for weeks after a cure)."]
     elif positive:
         action = "TREAT_PER_PROTOCOL"
         steps = ["Confirmed uncomplicated malaria: give first-line ACT following the national protocol chart (dose by weight).",
